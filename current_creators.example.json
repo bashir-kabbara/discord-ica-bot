@@ -1,0 +1,16 @@
+{
+  "updated": "2026-12-04",
+  "creators": [
+    {
+      "email": "creator.one@example.com",
+      "name": "Creator One"
+    },
+    {
+      "email": "creator.two@example.com",
+      "name": "Creator Two"
+    }
+  ],
+  "aliases": {
+    "old.one@example.com": "creator.one@example.com"
+  }
+}

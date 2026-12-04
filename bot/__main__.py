@@ -1,0 +1,74 @@
+"""Start the always-on Discord bot. Loads .env if present, then requires real env vars."""
+
+from __future__ import annotations
+
+import logging
+import sys
+
+from bot.allowlist import AllowlistStore
+from bot.audit import JsonlAuditLog
+from bot.config import ConfigError, load_dotenv, load_settings
+from bot.discord_app import ProfitBuddyBot
+from bot.handler import Handler
+from bot.profitbuddy import ProfitBuddyClient
+from bot.ratelimit import RateLimiter
+
+
+class _RedactFilter(logging.Filter):
+    def __init__(self, secrets: tuple[str, ...]):
+        super().__init__()
+        self._secrets = tuple(s for s in secrets if s and len(s) >= 8)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not self._secrets:
+            return True
+        message = record.getMessage()
+        redacted = message
+        for secret in self._secrets:
+            redacted = redacted.replace(secret, "***")
+        if redacted != message:
+            record.msg = redacted
+            record.args = ()
+        exc = record.exc_info[1] if record.exc_info else None
+        if exc is not None and any(secret in str(exc) for secret in self._secrets):
+            record.exc_info = None
+            record.exc_text = None
+        return True
+
+
+def main() -> None:
+    load_dotenv()
+    try:
+        settings = load_settings()
+    except ConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(2) from exc
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    redact = _RedactFilter(settings.secrets)
+    logging.getLogger().addFilter(redact)
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(redact)
+
+    client = ProfitBuddyClient(
+        api_key=settings.profitbuddy_api_key,
+        user_agent=settings.user_agent,
+    )
+    handler = Handler(
+        allowlist=AllowlistStore(settings.current_creators_path),
+        client=client,
+        rate_limiter=RateLimiter(
+            max_actions=settings.rate_limit_max,
+            window_seconds=settings.rate_limit_window_seconds,
+        ),
+        audit=JsonlAuditLog(settings.audit_log_path, secrets=settings.secrets),
+    )
+    bot = ProfitBuddyBot(settings, handler)
+    bot.run(settings.discord_bot_token, log_handler=None)
+
+
+if __name__ == "__main__":
+    main()
