@@ -35,7 +35,7 @@ REPLY_OTHER = (
     "I only fix a current creator's own ProfitBuddy account. "
     "I can't invite, add, or onboard anyone else."
 )
-REPLY_NEED_EMAIL = "Include the email on your SideShift creator account."
+REPLY_NEED_EMAIL = "Include the email on your SideShift creator account. ✉️"
 REPLY_SETUP = "Setup is incomplete, so I can't change ProfitBuddy access right now."
 REPLY_NOT_CREATOR = (
     "That email isn't on the current creator list, so I can't change it. "
@@ -43,15 +43,15 @@ REPLY_NOT_CREATOR = (
 )
 REPLY_AMBIGUOUS = "Send just your own SideShift email in one message."
 REPLY_PROTECTED = "That email is protected, so I won't remove it."
-REPLY_RATE_LIMIT = "You've hit the limit for ProfitBuddy changes. Wait a few minutes and try again."
-REPLY_RESENT = "I resent the ProfitBuddy invite. Check your inbox."
-REPLY_ALREADY_JOINED = "That ProfitBuddy account already exists. Try logging in to ProfitBuddy."
+REPLY_RATE_LIMIT = "You've hit the limit for ProfitBuddy changes. Wait a few minutes and try again. ⏳"
+REPLY_RESENT = "I resent the ProfitBuddy invite. Check your inbox. 📬"
+REPLY_ALREADY_JOINED = "That ProfitBuddy account already exists. Try logging in to ProfitBuddy. ✨"
 REPLY_REPAIR_INVITED = (
-    "There wasn't an invite to resend, so I sent a new ProfitBuddy invite. Check your inbox."
+    "There wasn't an invite to resend, so I sent a new ProfitBuddy invite. Check your inbox. 📬"
 )
-REPLY_INVITED = "I sent a ProfitBuddy invite. Check your inbox."
-REPLY_ACCESS_GRANTED = "ProfitBuddy granted creator access. Try logging in."
-REPLY_ALREADY_CREATOR = "That email is already a ProfitBuddy creator. Try logging in."
+REPLY_INVITED = "I sent a ProfitBuddy invite. Check your inbox. 📬"
+REPLY_ACCESS_GRANTED = "ProfitBuddy granted creator access. Try logging in. ✨"
+REPLY_ALREADY_CREATOR = "That email is already a ProfitBuddy creator. Try logging in. ✨"
 REPLY_PAID_PLAN = (
     "ProfitBuddy says that email already has a paid plan, so creator access isn't added this way."
 )
@@ -66,7 +66,7 @@ REPLY_API_FAILED = (
 REPLY_REMOVE_FAILED_NO_INVITE = (
     "I couldn't remove the ProfitBuddy account, so I did not send a new invite."
 )
-REPLY_RECREATED = "I removed the old ProfitBuddy account and sent a new invite. Check your inbox."
+REPLY_RECREATED = "I removed the old ProfitBuddy account and sent a new invite. Check your inbox. ✨"
 REPLY_REMOVED_INVITE_FAILED = (
     "I removed the old ProfitBuddy account, but the new invite didn't go through."
 )

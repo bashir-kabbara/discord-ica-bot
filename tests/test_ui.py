@@ -1,16 +1,72 @@
+import discord
+
+from bot.discord_app import _is_welcome
 from bot.pending import PendingStore
-from bot.presentation import FOOTER, NAP_TEXT, nap_embed, welcome_embed
+from bot.presentation import (
+    BOT_NAME,
+    COLOR_ACCENT,
+    COLOR_DARK,
+    COLOR_ERROR,
+    COLOR_GREEN,
+    COLOR_WARNING,
+    FOOTER,
+    NAP_TEXT,
+    WELCOME_CONTENT,
+    WELCOME_MARKER,
+    apply_avatar,
+    embed_for_reply,
+    nap_embed,
+    welcome_embed,
+)
 from bot.views import AccessView, ConfirmView
 
 
-def test_nap_and_welcome_embeds_use_the_brand_footer():
+class _Child:
+    def __init__(self, custom_id):
+        self.custom_id = custom_id
+
+
+class _Row:
+    def __init__(self, custom_ids):
+        self.children = [_Child(custom_id) for custom_id in custom_ids]
+
+
+class _Message:
+    def __init__(self, custom_ids=(), content=""):
+        self.components = [_Row(custom_ids)] if custom_ids else []
+        self.content = content
+
+
+def test_nap_and_welcome_embeds_use_the_brand():
     nap = nap_embed()
     welcome = welcome_embed()
     assert nap.description == NAP_TEXT
-    assert "Just tell me what's wrong in plain words, or tap a button." in welcome.description
+    assert "taking a quick nap" in nap.description.lower()
+    assert "Just type your issue below, or tap a button 👇" in welcome.description
+    assert "Can't log in, or the invite never arrived" in welcome.description
+    assert "start fresh" in welcome.description
+    assert "account removed" in welcome.description
     assert nap.footer.text == FOOTER
     assert welcome.footer.text == FOOTER
-    assert FOOTER == "Inner Circle Academy • ProfitBuddy help"
+    assert FOOTER == "ProfitBuddy Access Helper • Inner Circle Academy"
+    assert nap.author.name == BOT_NAME
+    assert welcome.author.name == BOT_NAME
+    assert welcome.color.value == COLOR_GREEN
+    assert nap.color.value == COLOR_WARNING
+    assert embed_for_reply("I resent the ProfitBuddy invite. Check your inbox.").color.value == COLOR_ACCENT
+    assert embed_for_reply("Something hiccuped on our side.").color.value == COLOR_ERROR
+    assert COLOR_DARK == 0x181C1F
+
+
+def test_avatar_is_the_bot_avatar_passed_in():
+    embed = welcome_embed()
+    assert not embed.author.icon_url
+    assert embed.thumbnail is None or not embed.thumbnail.url
+    url = "https://cdn.discordapp.com/embed/avatars/0.png"
+    apply_avatar(embed, url)
+    assert embed.author.name == "ProfitBuddy Access Helper"
+    assert embed.author.icon_url == url
+    assert embed.thumbnail.url == url
 
 
 def test_access_buttons_are_persistent_and_named():
@@ -20,7 +76,19 @@ def test_access_buttons_are_persistent_and_named():
     custom_ids = [child.custom_id for child in view.children]
     assert labels == ["Fix my access", "Recreate account", "Remove account"]
     assert custom_ids == ["pb:fix", "pb:recreate", "pb:remove"]
+    assert view.children[0].style == discord.ButtonStyle.success
+    assert view.children[0].emoji.name == "🔑"
+    assert view.children[1].emoji.name == "🔄"
+    assert view.children[2].emoji.name == "🗑️"
     assert view.is_persistent()
+
+
+def test_welcome_marker_matches_the_existing_message():
+    assert _is_welcome(_Message(["pb:fix"]))
+    assert _is_welcome(_Message(content=WELCOME_CONTENT))
+    assert WELCOME_MARKER in WELCOME_CONTENT
+    assert not _is_welcome(_Message(["pb:recreate"], content="hello"))
+    assert not _is_welcome(_Message())
 
 
 def test_confirm_buttons_carry_the_token():
