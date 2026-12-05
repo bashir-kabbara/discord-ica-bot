@@ -59,7 +59,10 @@ REPLY_INVALID = (
     "ProfitBuddy rejected that email as invalid. "
     "Check that it's the email on your SideShift creator account."
 )
-REPLY_API_FAILED = "ProfitBuddy couldn't complete that just now. Try again in a few minutes."
+REPLY_API_FAILED = (
+    "Something hiccuped on our side, please try again in a bit — "
+    "if it keeps happening a team member will help."
+)
 REPLY_REMOVE_FAILED_NO_INVITE = (
     "I couldn't remove the ProfitBuddy account, so I did not send a new invite."
 )
@@ -70,7 +73,7 @@ REPLY_REMOVED_INVITE_FAILED = (
 REPLY_REMOVED = "I removed that ProfitBuddy account."
 REPLY_CANCELLED = "I cancelled the pending ProfitBuddy invite."
 REPLY_REMOVE_MISSING = "ProfitBuddy didn't find an account for that email, so nothing was removed."
-REPLY_GENERIC_ERROR = "Something went wrong handling that. Try again in a few minutes."
+REPLY_GENERIC_ERROR = REPLY_API_FAILED
 SYNC_WARNING = (
     "If you're still a current SideShift creator, the daily sync may send a new invite the next morning."
 )
@@ -80,6 +83,16 @@ SYNC_WARNING = (
 class Outcome:
     reply: str | None
     events: list[AuditEvent] = field(default_factory=list)
+    # screen() sets these when the checks pass and nothing has been called yet.
+    ready: bool = False
+    email: str | None = None
+
+
+@dataclass
+class _Decision:
+    outcome: Outcome | None = None
+    intent: Intent | None = None
+    creator: Creator | None = None
 
 
 class Handler:
@@ -118,38 +131,108 @@ class Handler:
                 logger.error("handler failed while recording the error")
                 return Outcome(REPLY_GENERIC_ERROR)
 
+    def distinct_creators(self, emails: list[str]) -> set[str] | None:
+        """Canonical current-creator emails. None means the allowlist could not be read."""
+        allowlist = self._allowlist.load()
+        if allowlist is None:
+            return None
+        found: set[str] = set()
+        for email in emails:
+            creator = allowlist.resolve(email)
+            if creator is not None:
+                found.add(creator.email)
+        return found
+
+    def screen(self, *, discord_user_id: str, text: str, forced_action: str) -> Outcome:
+        """Run the same checks as handle, without calling ProfitBuddy or using a rate-limit slot.
+
+        Refusals are audited. A ready result means a later handle() call may perform the action.
+        """
+        try:
+            decision = self._resolve(
+                discord_user_id=str(discord_user_id),
+                text=text or "",
+                forced_action=forced_action,
+                consume_rate_limit=False,
+            )
+        except Exception:
+            logger.error("handler failed")
+            try:
+                return self._finish(
+                    str(discord_user_id),
+                    None,
+                    "error",
+                    "error",
+                    None,
+                    REPLY_GENERIC_ERROR,
+                )
+            except Exception:
+                logger.error("handler failed while recording the error")
+                return Outcome(REPLY_GENERIC_ERROR)
+        if decision.creator is None:
+            return decision.outcome or Outcome(None)
+        return Outcome(reply=None, ready=True, email=decision.creator.email)
+
     def _handle(self, *, discord_user_id: str, text: str, forced_action: str | None) -> Outcome:
+        decision = self._resolve(
+            discord_user_id=discord_user_id,
+            text=text,
+            forced_action=forced_action,
+            consume_rate_limit=True,
+        )
+        if decision.creator is None or decision.intent is None:
+            return decision.outcome or Outcome(None)
+        if decision.intent is Intent.RESEND:
+            return self._resend(discord_user_id, decision.creator)
+        if decision.intent is Intent.RECREATE:
+            return self._recreate(discord_user_id, decision.creator)
+        if decision.intent is Intent.DELETE:
+            return self._delete(discord_user_id, decision.creator)
+        return Outcome(None)
+
+    def _resolve(
+        self,
+        *,
+        discord_user_id: str,
+        text: str,
+        forced_action: str | None,
+        consume_rate_limit: bool,
+    ) -> _Decision:
         if forced_action:
             intent = _FORCED.get(forced_action, Intent.NONE)
         else:
             intent = classify(text)
 
         if intent is Intent.NONE:
-            return Outcome(None)
+            return _Decision(outcome=Outcome(None))
 
         if intent is Intent.OTHER_PERSON:
-            return self._finish(
-                discord_user_id,
-                None,
-                "refused",
-                "other_person",
-                None,
-                REPLY_OTHER,
+            return _Decision(
+                outcome=self._finish(
+                    discord_user_id,
+                    None,
+                    "refused",
+                    "other_person",
+                    None,
+                    REPLY_OTHER,
+                )
             )
 
         emails = extract_emails(text)
         if not emails:
-            return Outcome(REPLY_NEED_EMAIL)
+            return _Decision(outcome=Outcome(REPLY_NEED_EMAIL))
 
         allowlist = self._allowlist.load()
         if allowlist is None:
-            return self._finish(
-                discord_user_id,
-                None,
-                _action_name(intent),
-                "allowlist_unavailable",
-                None,
-                REPLY_SETUP,
+            return _Decision(
+                outcome=self._finish(
+                    discord_user_id,
+                    None,
+                    _action_name(intent),
+                    "allowlist_unavailable",
+                    None,
+                    REPLY_SETUP,
+                )
             )
 
         pairs: list[tuple[str, Creator | None]] = [
@@ -157,13 +240,15 @@ class Handler:
         ]
 
         if intent in (Intent.DELETE, Intent.RECREATE) and _mentions_protected(pairs):
-            return self._finish(
-                discord_user_id,
-                "daryl@scalingpartner.io",
-                "remove",
-                "skipped_protected",
-                0,
-                REPLY_PROTECTED,
+            return _Decision(
+                outcome=self._finish(
+                    discord_user_id,
+                    "daryl@scalingpartner.io",
+                    "remove",
+                    "skipped_protected",
+                    0,
+                    REPLY_PROTECTED,
+                )
             )
 
         creators: list[Creator] = []
@@ -175,54 +260,61 @@ class Handler:
 
         if len(emails) >= 2:
             if len(creators) != 1:
-                return self._finish(
-                    discord_user_id,
-                    None,
-                    _action_name(intent),
-                    "ambiguous_email",
-                    None,
-                    REPLY_AMBIGUOUS,
+                return _Decision(
+                    outcome=self._finish(
+                        discord_user_id,
+                        None,
+                        _action_name(intent),
+                        "ambiguous_email",
+                        None,
+                        REPLY_AMBIGUOUS,
+                    )
                 )
             creator = creators[0]
         else:
             creator = creators[0] if creators else None
             if creator is None:
-                return self._finish(
-                    discord_user_id,
-                    pairs[0][0],
-                    _action_name(intent),
-                    "not_creator",
-                    None,
-                    REPLY_NOT_CREATOR,
+                return _Decision(
+                    outcome=self._finish(
+                        discord_user_id,
+                        pairs[0][0],
+                        _action_name(intent),
+                        "not_creator",
+                        None,
+                        REPLY_NOT_CREATOR,
+                    )
                 )
 
         if is_protected(creator.email) and intent in (Intent.DELETE, Intent.RECREATE):
-            return self._finish(
-                discord_user_id,
-                creator.email,
-                "remove",
-                "skipped_protected",
-                0,
-                REPLY_PROTECTED,
+            return _Decision(
+                outcome=self._finish(
+                    discord_user_id,
+                    creator.email,
+                    "remove",
+                    "skipped_protected",
+                    0,
+                    REPLY_PROTECTED,
+                )
             )
 
-        if not self._rates.allow(discord_user_id):
-            return self._finish(
-                discord_user_id,
-                creator.email,
-                _action_name(intent),
-                "rate_limited",
-                None,
-                REPLY_RATE_LIMIT,
+        allowed = (
+            self._rates.allow(discord_user_id)
+            if consume_rate_limit
+            else self._rates.would_allow(discord_user_id)
+        )
+        if not allowed:
+            return _Decision(
+                outcome=self._finish(
+                    discord_user_id,
+                    creator.email,
+                    _action_name(intent),
+                    "rate_limited",
+                    None,
+                    REPLY_RATE_LIMIT,
+                )
             )
 
-        if intent is Intent.RESEND:
-            return self._resend(discord_user_id, creator)
-        if intent is Intent.RECREATE:
-            return self._recreate(discord_user_id, creator)
-        if intent is Intent.DELETE:
-            return self._delete(discord_user_id, creator)
-        return Outcome(None)
+        return _Decision(intent=intent, creator=creator)
 
     def _resend(self, discord_user_id: str, creator: Creator) -> Outcome:
         result = self._client.resend(creator.email)

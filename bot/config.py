@@ -9,6 +9,7 @@ DEFAULT_USER_AGENT = "ica-discord-profitbuddy-bot/1.0"
 DEFAULT_AUDIT_PATH = "audit.jsonl"
 DEFAULT_RATE_LIMIT_MAX = 3
 DEFAULT_RATE_LIMIT_WINDOW_SECONDS = 600
+DEFAULT_ANTHROPIC_MODEL = "claude-haiku-4-5"
 
 
 class ConfigError(Exception):
@@ -27,10 +28,12 @@ class Settings:
     user_agent: str = DEFAULT_USER_AGENT
     rate_limit_max: int = DEFAULT_RATE_LIMIT_MAX
     rate_limit_window_seconds: int = DEFAULT_RATE_LIMIT_WINDOW_SECONDS
+    anthropic_api_key: str | None = None
+    anthropic_model: str = DEFAULT_ANTHROPIC_MODEL
 
     @property
     def secrets(self) -> tuple[str, ...]:
-        values = [self.discord_bot_token, self.profitbuddy_api_key]
+        values = [self.discord_bot_token, self.profitbuddy_api_key, self.anthropic_api_key or ""]
         return tuple(v for v in values if v)
 
 
@@ -73,6 +76,11 @@ def _optional_snowflake(env: dict[str, str], name: str) -> str | None:
     if not value.isdigit():
         raise ConfigError(f"{name} must be a numeric Discord id")
     return value
+
+
+def _optional(env: dict[str, str], name: str) -> str | None:
+    value = (env.get(name) or "").strip()
+    return value or None
 
 
 def _positive_int(env: dict[str, str], name: str, default: int) -> int:
@@ -124,4 +132,6 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         rate_limit_window_seconds=_positive_int(
             env, "RATE_LIMIT_WINDOW_SECONDS", DEFAULT_RATE_LIMIT_WINDOW_SECONDS
         ),
+        anthropic_api_key=_optional(env, "ANTHROPIC_API_KEY"),
+        anthropic_model=(env.get("ANTHROPIC_MODEL") or "").strip() or DEFAULT_ANTHROPIC_MODEL,
     )

@@ -9,14 +9,17 @@ def accepts_context(
     is_dm: bool,
     channel_id: int | str | None,
     configured_channel_id: str,
+    parent_channel_id: int | str | None = None,
 ) -> bool:
-    """Only a human message in the one configured channel is in scope."""
+    """Only a human message in the one configured channel, or a thread under it, is in scope."""
     if author_is_bot or is_dm or channel_id is None:
         return False
     configured = (configured_channel_id or "").strip()
     if not configured:
         return False
-    return str(channel_id) == configured
+    if str(channel_id) == configured:
+        return True
+    return parent_channel_id is not None and str(parent_channel_id) == configured
 
 
 def format_public_reply(mention: str, reply: str) -> str:

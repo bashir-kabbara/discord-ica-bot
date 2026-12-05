@@ -6,6 +6,7 @@ import logging
 import sys
 
 from bot.allowlist import AllowlistStore
+from bot.assistant import Assistant
 from bot.audit import JsonlAuditLog
 from bot.config import ConfigError, load_dotenv, load_settings
 from bot.discord_app import ProfitBuddyBot
@@ -66,7 +67,15 @@ def main() -> None:
         ),
         audit=JsonlAuditLog(settings.audit_log_path, secrets=settings.secrets),
     )
-    bot = ProfitBuddyBot(settings, handler)
+    assistant = None
+    if settings.anthropic_api_key:
+        assistant = Assistant(
+            api_key=settings.anthropic_api_key,
+            model=settings.anthropic_model,
+            handler=handler,
+            secrets=settings.secrets,
+        )
+    bot = ProfitBuddyBot(settings, handler, assistant=assistant)
     bot.run(settings.discord_bot_token, log_handler=None)
 
 
