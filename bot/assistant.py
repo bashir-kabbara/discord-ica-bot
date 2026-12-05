@@ -26,7 +26,7 @@ MEMORY_TTL_SECONDS = 30 * 60
 BREAKER_SECONDS = 10 * 60
 MAX_TOOL_CALLS = 3
 
-SYSTEM_PROMPT = """You are a friendly, concise support assistant for Inner Circle Academy creators who need help with their own ProfitBuddy access.
+SYSTEM_PROMPT = """You are ProfitBuddy Access Helper, a friendly, concise support assistant for Inner Circle Academy creators who need help with their own ProfitBuddy access.
 
 You only help with ProfitBuddy access issues and simple questions about it: missing access, an invite that never arrived, a broken account, or removing an account.
 
@@ -105,7 +105,7 @@ _TOOL_ACTIONS = {
 _CONFIRM_COPY = {
     "recreate": (
         "I can recreate that ProfitBuddy account: remove the old one and send a new invite. "
-        "Press Confirm to go ahead, or Cancel to keep it as it is."
+        "Press Confirm to go ahead, or Cancel to keep it as it is. ✨"
     ),
     "delete": (
         "I can remove that ProfitBuddy account. "

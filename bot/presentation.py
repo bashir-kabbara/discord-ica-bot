@@ -4,31 +4,43 @@ from __future__ import annotations
 
 import discord
 
-FOOTER = "Inner Circle Academy • ProfitBuddy help"
+BOT_NAME = "ProfitBuddy Access Helper"
+FOOTER = "ProfitBuddy Access Helper • Inner Circle Academy"
 NAP_TEXT = (
-    "Our assistant is taking a quick nap right now 😴 "
+    "Taking a quick nap right now 😴 "
     "You can still fix your access with the buttons below, or try chatting again in a few minutes."
 )
+WELCOME_TITLE = "Need a hand with ProfitBuddy?"
 WELCOME_DESCRIPTION = (
-    "Just tell me what's wrong in plain words, or tap a button.\n\n"
-    "I can resend your ProfitBuddy invite, recreate a broken account, or remove it. "
-    "Use the email on your SideShift account. I only change a current creator's own access.\n\n"
-    "Slash commands still work too: /access, /recreate, and /remove."
+    "• Can't log in, or the invite never arrived\n"
+    "• Want to start fresh with a new account\n"
+    "• Need the account removed\n\n"
+    "Just type your issue below, or tap a button 👇\n\n"
+    "Use the email on your SideShift account. I only change your own access."
 )
-ASK_EMAIL = "What's the email on your SideShift account, and what isn't working?"
+ASK_EMAIL = "What's the email on your SideShift account, and what isn't working? ✉️"
 
-# The welcome message is recognized by this button id, so a restart updates it instead of posting another.
+# Invisible content marker plus the Fix button id. A restart edits that message.
+WELCOME_MARKER = "\u200b\u2060\u200b"
 WELCOME_BUTTON_ID = "pb:fix"
+WELCOME_CONTENT = WELCOME_MARKER
+
+# ProfitBuddy logo green, accent, and dark. Side bars use the greens, amber, or red.
+COLOR_GREEN = 0x24E698
+COLOR_ACCENT = 0x029564
+COLOR_DARK = 0x181C1F
+COLOR_WARNING = 0xE0A100
+COLOR_ERROR = 0xD64545
 
 COLORS = {
-    "info": 0x1F4B99,
-    "success": 0x1E7F4F,
-    "warning": 0xC47B17,
-    "error": 0xA33B4A,
+    "info": COLOR_GREEN,
+    "success": COLOR_ACCENT,
+    "warning": COLOR_WARNING,
+    "error": COLOR_ERROR,
 }
 TITLES = {
-    "info": "ProfitBuddy help",
-    "success": "You're set",
+    "info": "Here to help",
+    "success": "You're set ✨",
     "warning": "Heads up",
     "error": "Let's try that again",
 }
@@ -78,24 +90,55 @@ def tone_for_reply(reply: str | None) -> str:
     return "info"
 
 
-def make_embed(title: str, description: str, *, tone: str = "info") -> discord.Embed:
+def apply_avatar(embed: discord.Embed, avatar_url: str | None) -> discord.Embed:
+    """Author name is always the bot. Icon and thumbnail come from its live avatar."""
+    if avatar_url:
+        embed.set_author(name=BOT_NAME, icon_url=avatar_url)
+        embed.set_thumbnail(url=avatar_url)
+    else:
+        embed.set_author(name=BOT_NAME)
+    return embed
+
+
+def avatar_url_from(client) -> str | None:
+    user = getattr(client, "user", None)
+    if user is None:
+        return None
+    avatar = getattr(user, "display_avatar", None)
+    if avatar is None:
+        return None
+    url = getattr(avatar, "url", None)
+    return str(url) if url else None
+
+
+def make_embed(
+    title: str,
+    description: str,
+    *,
+    tone: str = "info",
+    avatar_url: str | None = None,
+) -> discord.Embed:
     embed = discord.Embed(
         title=(title or TITLES["info"])[:256],
         description=(description or "")[:4096],
         color=COLORS.get(tone, COLORS["info"]),
     )
     embed.set_footer(text=FOOTER)
-    return embed
+    return apply_avatar(embed, avatar_url)
 
 
-def embed_for_reply(reply: str) -> discord.Embed:
+def embed_for_reply(reply: str, *, avatar_url: str | None = None) -> discord.Embed:
     tone = tone_for_reply(reply)
-    return make_embed(TITLES[tone], reply, tone=tone)
+    return make_embed(TITLES[tone], reply, tone=tone, avatar_url=avatar_url)
 
 
-def nap_embed() -> discord.Embed:
-    return make_embed("Be right back", NAP_TEXT, tone="warning")
+def nap_embed(*, avatar_url: str | None = None) -> discord.Embed:
+    return make_embed("Be right back 😴", NAP_TEXT, tone="warning", avatar_url=avatar_url)
 
 
-def welcome_embed() -> discord.Embed:
-    return make_embed("ProfitBuddy access", WELCOME_DESCRIPTION, tone="info")
+def welcome_embed(*, avatar_url: str | None = None) -> discord.Embed:
+    return make_embed(WELCOME_TITLE, WELCOME_DESCRIPTION, tone="info", avatar_url=avatar_url)
+
+
+def brand_for_client(client, embed: discord.Embed) -> discord.Embed:
+    return apply_avatar(embed, avatar_url_from(client))

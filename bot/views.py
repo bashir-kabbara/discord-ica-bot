@@ -8,7 +8,7 @@ import logging
 import discord
 
 from bot.handler import REPLY_GENERIC_ERROR
-from bot.presentation import embed_for_reply, make_embed
+from bot.presentation import brand_for_client, embed_for_reply, make_embed
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +41,13 @@ class EmailModal(discord.ui.Modal):
         client = interaction.client
         if not await client.interaction_in_scope(interaction):
             await interaction.response.send_message(
-                embed=make_embed(
-                    "Wrong channel",
-                    "This only works in the ProfitBuddy access channel.",
-                    tone="warning",
+                embed=_branded(
+                    client,
+                    make_embed(
+                        "Wrong channel",
+                        "This only works in the ProfitBuddy access channel.",
+                        tone="warning",
+                    ),
                 ),
                 ephemeral=True,
             )
@@ -59,17 +62,20 @@ class EmailModal(discord.ui.Modal):
             )
         except Exception:
             logger.error("modal action failed")
-            await interaction.followup.send(embed=embed_for_reply(REPLY_GENERIC_ERROR), ephemeral=True)
+            await interaction.followup.send(
+                embed=_branded(client, embed_for_reply(REPLY_GENERIC_ERROR)),
+                ephemeral=True,
+            )
             return
         await interaction.followup.send(
-            embed=embed_for_reply(outcome.reply or "Nothing to do."),
+            embed=_branded(client, embed_for_reply(outcome.reply or "Nothing to do.")),
             ephemeral=True,
         )
         await client._staff(outcome)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         logger.error("modal submit failed")
-        embed = embed_for_reply(REPLY_GENERIC_ERROR)
+        embed = _branded(interaction.client, embed_for_reply(REPLY_GENERIC_ERROR))
         try:
             if interaction.response.is_done():
                 await interaction.followup.send(embed=embed, ephemeral=True)
@@ -82,15 +88,22 @@ class EmailModal(discord.ui.Modal):
 async def open_email_modal(interaction: discord.Interaction, action: str) -> None:
     if not await interaction.client.interaction_in_scope(interaction):
         await interaction.response.send_message(
-            embed=make_embed(
-                "Wrong channel",
-                "This only works in the ProfitBuddy access channel.",
-                tone="warning",
+            embed=_branded(
+                interaction.client,
+                make_embed(
+                    "Wrong channel",
+                    "This only works in the ProfitBuddy access channel.",
+                    tone="warning",
+                ),
             ),
             ephemeral=True,
         )
         return
     await interaction.response.send_modal(EmailModal(action))
+
+
+def _branded(client, embed: discord.Embed) -> discord.Embed:
+    return brand_for_client(client, embed)
 
 
 class AccessView(discord.ui.View):
@@ -99,7 +112,12 @@ class AccessView(discord.ui.View):
     def __init__(self):
         super().__init__(timeout=None)
 
-    @discord.ui.button(label="Fix my access", style=discord.ButtonStyle.primary, custom_id="pb:fix")
+    @discord.ui.button(
+        label="Fix my access",
+        style=discord.ButtonStyle.success,
+        custom_id="pb:fix",
+        emoji="🔑",
+    )
     async def fix(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await open_email_modal(interaction, "resend")
 
@@ -107,11 +125,17 @@ class AccessView(discord.ui.View):
         label="Recreate account",
         style=discord.ButtonStyle.secondary,
         custom_id="pb:recreate",
+        emoji="🔄",
     )
     async def recreate(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await open_email_modal(interaction, "recreate")
 
-    @discord.ui.button(label="Remove account", style=discord.ButtonStyle.danger, custom_id="pb:remove")
+    @discord.ui.button(
+        label="Remove account",
+        style=discord.ButtonStyle.danger,
+        custom_id="pb:remove",
+        emoji="🗑️",
+    )
     async def remove(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await open_email_modal(interaction, "delete")
 
@@ -125,6 +149,7 @@ class ConfirmButton(
             discord.ui.Button(
                 label="Confirm",
                 style=discord.ButtonStyle.success,
+                emoji="✅",
                 custom_id=f"pb:yes:{token}",
             )
         )
@@ -147,6 +172,7 @@ class CancelButton(
             discord.ui.Button(
                 label="Cancel",
                 style=discord.ButtonStyle.secondary,
+                emoji="✖️",
                 custom_id=f"pb:no:{token}",
             )
         )

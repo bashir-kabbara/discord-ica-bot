@@ -18,6 +18,10 @@ from bot.presentation import (
     NAP_TEXT,
     TITLES,
     WELCOME_BUTTON_ID,
+    WELCOME_CONTENT,
+    WELCOME_DESCRIPTION,
+    WELCOME_MARKER,
+    apply_avatar,
     embed_for_reply,
     make_embed,
     nap_embed,
@@ -32,11 +36,7 @@ _MENTION_RE = re.compile(r"<@[!&]?\d+>")
 _LINK_RE = re.compile(r"https?://\S+")
 _USER_MENTIONS = discord.AllowedMentions(users=True, everyone=False, roles=False)
 _NO_MENTIONS = discord.AllowedMentions.none()
-_WELCOME_CONTENT = "\u200b"
-_OFFLINE_HINT = (
-    "Just tell me what's wrong in plain words, or tap a button. "
-    "Include the email on your SideShift account."
-)
+_OFFLINE_HINT = WELCOME_DESCRIPTION
 
 
 def build_intents() -> discord.Intents:
@@ -57,13 +57,17 @@ def _thread_name(text: str) -> str:
     cleaned = _LINK_RE.sub("", cleaned)
     cleaned = " ".join(cleaned.split())
     if not cleaned:
-        cleaned = "ProfitBuddy help"
+        cleaned = "ProfitBuddy access"
     if len(cleaned) > 80:
         cleaned = cleaned[:77].rstrip() + "..."
     return cleaned
 
 
 def _is_welcome(message: discord.Message) -> bool:
+    """True when this is the welcome message, so a restart edits it instead of posting another."""
+    content = message.content or ""
+    if WELCOME_MARKER and WELCOME_MARKER in content:
+        return True
     for row in message.components:
         for child in getattr(row, "children", ()) or ():
             if getattr(child, "custom_id", None) == WELCOME_BUTTON_ID:
@@ -144,17 +148,19 @@ class ProfitBuddyBot(discord.Client):
         if addressed:
             await self._deliver(
                 message,
-                make_embed("ProfitBuddy help", _OFFLINE_HINT, tone="info"),
+                make_embed("Here to help", _OFFLINE_HINT, tone="info"),
                 AccessView(),
             )
 
     async def confirm_pending(self, interaction: discord.Interaction, token: str) -> None:
         if not await self.interaction_in_scope(interaction):
             await interaction.response.send_message(
-                embed=make_embed(
-                    "Wrong channel",
-                    "This only works in the ProfitBuddy access channel.",
-                    tone="warning",
+                embed=self.branded(
+                    make_embed(
+                        "Wrong channel",
+                        "This only works in the ProfitBuddy access channel.",
+                        tone="warning",
+                    )
                 ),
                 ephemeral=True,
             )
@@ -167,7 +173,7 @@ class ProfitBuddyBot(discord.Client):
                 else "That confirmation expired. Ask again if you still want to change the account."
             )
             await interaction.response.send_message(
-                embed=make_embed("Heads up", notice, tone="warning"),
+                embed=self.branded(make_embed("Heads up", notice, tone="warning")),
                 ephemeral=True,
             )
             if taken.status != "wrong_user":
@@ -183,10 +189,13 @@ class ProfitBuddyBot(discord.Client):
             )
         except Exception:
             logger.error("confirmed action failed")
-            await interaction.followup.send(embed=embed_for_reply(REPLY_GENERIC_ERROR), ephemeral=True)
+            await interaction.followup.send(
+                embed=self.branded(embed_for_reply(REPLY_GENERIC_ERROR)),
+                ephemeral=True,
+            )
             return
         await interaction.followup.send(
-            embed=embed_for_reply(outcome.reply or "Nothing to do."),
+            embed=self.branded(embed_for_reply(outcome.reply or "Nothing to do.")),
             ephemeral=True,
         )
         await self._clear_buttons(interaction)
@@ -195,10 +204,12 @@ class ProfitBuddyBot(discord.Client):
     async def cancel_pending(self, interaction: discord.Interaction, token: str) -> None:
         if not await self.interaction_in_scope(interaction):
             await interaction.response.send_message(
-                embed=make_embed(
-                    "Wrong channel",
-                    "This only works in the ProfitBuddy access channel.",
-                    tone="warning",
+                embed=self.branded(
+                    make_embed(
+                        "Wrong channel",
+                        "This only works in the ProfitBuddy access channel.",
+                        tone="warning",
+                    )
                 ),
                 ephemeral=True,
             )
@@ -206,16 +217,18 @@ class ProfitBuddyBot(discord.Client):
         taken = self.pending.take(token, str(interaction.user.id))
         if taken.status == "wrong_user":
             await interaction.response.send_message(
-                embed=make_embed(
-                    "Heads up",
-                    "That confirmation is for the person who asked.",
-                    tone="warning",
+                embed=self.branded(
+                    make_embed(
+                        "Heads up",
+                        "That confirmation is for the person who asked.",
+                        tone="warning",
+                    )
                 ),
                 ephemeral=True,
             )
             return
         await interaction.response.send_message(
-            embed=make_embed("Cancelled", "Nothing was changed.", tone="info"),
+            embed=self.branded(make_embed("Cancelled", "Nothing was changed. ✨", tone="info")),
             ephemeral=True,
         )
         await self._clear_buttons(interaction)
@@ -246,18 +259,18 @@ class ProfitBuddyBot(discord.Client):
             logger.warning("access channel cannot take a welcome message")
             return
         existing = await self._find_welcome(channel)
-        embed = welcome_embed()
+        embed = self.branded(welcome_embed())
         view = AccessView()
         if existing is not None:
             try:
-                await existing.edit(content=_WELCOME_CONTENT, embed=embed, view=view)
+                await existing.edit(content=WELCOME_CONTENT, embed=embed, view=view)
             except discord.HTTPException:
                 logger.exception("could not update welcome message")
                 return
             message = existing
         else:
             try:
-                message = await channel.send(content=_WELCOME_CONTENT, embed=embed, view=view)
+                message = await channel.send(content=WELCOME_CONTENT, embed=embed, view=view)
             except discord.HTTPException:
                 logger.exception("could not post welcome message")
                 return
@@ -280,12 +293,18 @@ class ProfitBuddyBot(discord.Client):
             if self._from_us(message) and _is_welcome(message):
                 return message
         try:
-            async for message in channel.history(limit=100):
+            async for message in channel.history(limit=200):
                 if self._from_us(message) and _is_welcome(message):
                     return message
         except discord.HTTPException:
             logger.warning("could not read channel history for the welcome message")
         return None
+
+    def branded(self, embed: discord.Embed) -> discord.Embed:
+        url = None
+        if self.user is not None:
+            url = self.user.display_avatar.url
+        return apply_avatar(embed, url)
 
     def _from_us(self, message: discord.Message) -> bool:
         return self.user is not None and message.author.id == self.user.id
@@ -332,6 +351,7 @@ class ProfitBuddyBot(discord.Client):
             await self._staff(result)
 
     async def _deliver(self, message: discord.Message, embed: discord.Embed, view) -> None:
+        embed = self.branded(embed)
         if isinstance(message.channel, discord.Thread):
             try:
                 await message.channel.send(embed=embed, view=view, allowed_mentions=_NO_MENTIONS)
@@ -419,10 +439,12 @@ def _register_commands(bot: ProfitBuddyBot) -> None:
     async def run(interaction: discord.Interaction, action: str, email: str) -> None:
         if not await bot.interaction_in_scope(interaction):
             await interaction.response.send_message(
-                embed=make_embed(
-                    "Wrong channel",
-                    "This only works in the ProfitBuddy access channel.",
-                    tone="warning",
+                embed=bot.branded(
+                    make_embed(
+                        "Wrong channel",
+                        "This only works in the ProfitBuddy access channel.",
+                        tone="warning",
+                    )
                 ),
                 ephemeral=True,
             )
@@ -440,7 +462,7 @@ def _register_commands(bot: ProfitBuddyBot) -> None:
             try:
                 await interaction.followup.send(
                     content=interaction.user.mention,
-                    embed=embed_for_reply(REPLY_GENERIC_ERROR),
+                    embed=bot.branded(embed_for_reply(REPLY_GENERIC_ERROR)),
                     allowed_mentions=_USER_MENTIONS,
                 )
             except discord.HTTPException:
@@ -450,7 +472,7 @@ def _register_commands(bot: ProfitBuddyBot) -> None:
         try:
             await interaction.followup.send(
                 content=interaction.user.mention,
-                embed=embed_for_reply(text),
+                embed=bot.branded(embed_for_reply(text)),
                 allowed_mentions=_USER_MENTIONS,
             )
         except discord.HTTPException:
