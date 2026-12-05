@@ -2,6 +2,8 @@
 
 Always-on Discord bot for one channel. A current SideShift creator reports **their own** ProfitBuddy problem (no access, the invite never arrived, or the account is broken). The bot fixes **that email** through the ProfitBuddy creators webhook API. Nobody has to be in the loop.
 
+They can say it in plain words, tap a button, or use a slash command. Plain words go to Claude when `ANTHROPIC_API_KEY` is set. The buttons and slash commands always work, including when that key is missing or the assistant is down.
+
 It is not an invite tool. It will not add a friend, onboard a new person, or send access to an email that is not already on the current-creator list.
 
 The only time it calls `POST /invite` is:
@@ -9,9 +11,28 @@ The only time it calls `POST /invite` is:
 1. The person said they themselves don't have access, `POST /resend` came back `not_found`, and the email they typed is a current creator. That invite is a repair of the same email.
 2. The second step of recreate, after `POST /remove` of that same email succeeded.
 
-## What a message does
+## Chat, buttons, and slash commands
 
-The bot only reads `DISCORD_CHANNEL_ID`. Other channels and DMs are ignored. Bot messages are ignored. It does not guess an email from a Discord username.
+The bot only reads `DISCORD_CHANNEL_ID`, plus threads it opens under that channel. Other channels and DMs are ignored, even if they mention the bot. Bot messages are ignored. It does not guess an email from a Discord username.
+
+On startup it posts a welcome message, or updates the existing one (the message with the `pb:fix` button). It pins that message when it has permission. The welcome says to describe the problem in plain words or tap a button. The buttons are **Fix my access**, **Recreate account**, and **Remove account**. Each opens a modal that asks for the SideShift email, then runs the same checks as the slash commands. The button ids are fixed, so they keep working after a restart.
+
+When `ANTHROPIC_API_KEY` is set, a normal message, a mention, or a reply in the channel is answered by Claude (`ANTHROPIC_MODEL`, default `claude-haiku-4-5`, about 400 tokens). The assistant only helps with ProfitBuddy access. It can call three tools. Each tool goes through the same code as the slash commands: the allowlist is reread, the email has to be a current creator, requests to act for someone else are refused, the per-user rate limit applies, and the audit log is written. There is no invite tool, so the model cannot invite an arbitrary person.
+
+- `check_and_fix_access` resends, and invites only in the repair case below.
+- `recreate_account` and `remove_account` do not change anything until that same person presses **Confirm**.
+
+The bot keeps the last 10 turns per person in memory and drops them after 30 minutes, or when the process restarts. Replies go in a thread on the person's message. If a thread cannot be created, the bot replies in the channel instead.
+
+If Claude is rate limited, overloaded, out of credit, unauthorized, timing out, or unreachable, creators do not see that error. They see a short note that the assistant is taking a nap, plus the same three buttons. After a credit or billing failure the bot skips Claude for about 10 minutes and shows that note immediately. The real error is written to the process log and, when `DISCORD_LOG_CHANNEL_ID` is set to a different channel, posted there.
+
+Without the API key, the buttons and slash commands still work, and the plain-sentence rules below still apply.
+
+Slash commands in the same channel do the same jobs without guessing: `/access`, `/recreate`, `/remove`. Each takes the SideShift email. There is no `/invite` command.
+
+## What a plain sentence does
+
+These rows are what a sentence does when the assistant is off. Slash commands, buttons, and a confirmed tool end at the same outcome.
 
 | They say | What happens |
 | --- | --- |
@@ -25,11 +46,9 @@ The bot only reads `DISCORD_CHANNEL_ID`. Other channels and DMs are ignored. Bot
 | Several emails, and it isn't exactly one current creator | Ask them to send just their own SideShift email |
 | `daryl@scalingpartner.io` on a remove or recreate | Refused. That test account is never removed |
 
-Slash commands in the same channel do the same jobs without guessing: `/access`, `/recreate`, `/remove`. Each takes the SideShift email. There is no `/invite` command.
-
 Emails are trimmed and lowercased. Aliases in the allowlist are applied first. ProfitBuddy is called with the **canonical** email and the **name from the allowlist**.
 
-Replies are short, in the channel, and mention the person. They do not include API JSON, and they do not invent a ProfitBuddy login URL. If ProfitBuddy says the email already has a paid plan, the bot says so and does not keep trying to add creator access.
+Replies are short embeds. They land in a thread when the bot can open one, and in the channel otherwise. They do not include API JSON, and they do not invent a ProfitBuddy login URL. If ProfitBuddy says the email already has a paid plan, the bot says so and does not keep trying to add creator access. If ProfitBuddy fails, the reply is that something hiccuped and a teammate will help if it keeps happening.
 
 Each Discord user gets 3 actions per 10 minutes (change with `RATE_LIMIT_MAX` and `RATE_LIMIT_WINDOW_SECONDS`). Refusals do not count. One recreate counts as one action even though it is two API calls.
 
@@ -79,10 +98,16 @@ Do this while logged into the Discord account that owns the server (`info@scalin
 3. Invite it to the Inner Circle / Scaling Partner server. In a browser, open this URL after replacing `YOUR_APP_ID` (or use OAuth2 → URL Generator with scopes `bot` and `applications.commands`, and the permissions below):
 
    ```
-   https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot%20applications.commands&permissions=68608
+   https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot%20applications.commands&permissions=309237738496
    ```
 
-   Permissions in that number: View Channel, Send Messages, Read Message History. Choose the server and authorize. Do not grant Administrator.
+   Permissions in that number:
+
+   - View Channel, Send Messages, Embed Links, Read Message History
+   - Manage Messages, so the welcome message can be pinned. Without it, the welcome message is still posted.
+   - Create Public Threads and Send Messages in Threads, so a reply can sit in a thread. Without them, the bot replies in the channel instead.
+
+   Choose the server and authorize. Do not grant Administrator.
 4. In Discord, turn on Developer Mode: User Settings → Advanced → Developer Mode.
 5. Create a channel that is only for these reports, for example `#profitbuddy-access`. If the channel is private, add the bot's role to that channel or it cannot see messages.
 6. Right-click the channel → **Copy Channel ID**. That is `DISCORD_CHANNEL_ID`.
@@ -111,6 +136,8 @@ Edit `.env`. Never commit that file.
 | `PROFITBUDDY_USER_AGENT` | no | Default `ica-discord-profitbuddy-bot/1.0`. Do not set Python's urllib agent; Cloudflare blocks it |
 | `RATE_LIMIT_MAX` | no | Default `3` actions per user |
 | `RATE_LIMIT_WINDOW_SECONDS` | no | Default `600` |
+| `ANTHROPIC_API_KEY` | no | Enables plain-language chat. If empty, buttons and slash commands still work |
+| `ANTHROPIC_MODEL` | no | Default `claude-haiku-4-5` |
 
 The API key is read from the environment only. The bot refuses to start if `PROFITBUDDY_API_KEY` looks like a file path.
 
@@ -170,7 +197,7 @@ python -m bot
 
 The process has to stay up. Discord is a websocket, not a request the bot can answer from cron. Leave the terminal running, or use the Docker or systemd setup below. When it is connected, the bot shows online and logs `logged in as ...`.
 
-Outward network it needs: Discord (`discord.com`, `gateway.discord.gg`) and `api.profitbuddy.ai`.
+Outward network it needs: Discord (`discord.com`, `gateway.discord.gg`), `api.profitbuddy.ai`, and `api.anthropic.com` when the assistant is enabled.
 
 ## Run in Docker
 
@@ -229,9 +256,9 @@ WantedBy=multi-user.target
 ## Layout
 
 ```
-bot/                discord.py app, allowlist, ProfitBuddy client, handler
+bot/                discord.py app, allowlist, ProfitBuddy client, handler, assistant, buttons
 bot/dry_run.py      fake ProfitBuddy, no tokens
-tests/              pytest, HTTP is mocked
+tests/              pytest, HTTP and Claude are mocked
 current_creators.example.json
 Dockerfile
 .env.example

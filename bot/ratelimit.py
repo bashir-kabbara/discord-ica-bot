@@ -29,3 +29,10 @@ class RateLimiter:
             hits.append(now)
             self._hits[user_id] = hits
             return True
+
+    def would_allow(self, user_id: str) -> bool:
+        """Return whether this user could take another action, without recording one."""
+        now = float(self._clock())
+        with self._lock:
+            hits = [stamp for stamp in self._hits.get(user_id, []) if now - stamp < self.window_seconds]
+            return len(hits) < self.max_actions

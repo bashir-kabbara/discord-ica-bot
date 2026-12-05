@@ -3,7 +3,7 @@ import logging
 import pytest
 
 from bot.__main__ import _RedactFilter
-from bot.config import ConfigError, load_dotenv, load_settings
+from bot.config import DEFAULT_ANTHROPIC_MODEL, ConfigError, load_dotenv, load_settings
 
 
 def _env(**overrides):
@@ -80,6 +80,21 @@ def test_log_filter_strips_secrets_from_messages_and_tracebacks(caplog):
         logger.removeFilter(redact)
     assert "super-secret-key" not in caplog.text
     assert "***" in caplog.text
+
+
+def test_anthropic_settings_are_optional_and_redacted():
+    settings = load_settings(_env())
+    assert settings.anthropic_api_key is None
+    assert settings.anthropic_model == DEFAULT_ANTHROPIC_MODEL
+    configured = load_settings(
+        _env(ANTHROPIC_API_KEY="test-anthropic-key", ANTHROPIC_MODEL="  claude-haiku-4-5  ")
+    )
+    assert configured.anthropic_api_key == "test-anthropic-key"
+    assert configured.anthropic_model == "claude-haiku-4-5"
+    assert "test-anthropic-key" in configured.secrets
+    blank = load_settings(_env(ANTHROPIC_API_KEY="  ", ANTHROPIC_MODEL=""))
+    assert blank.anthropic_api_key is None
+    assert blank.anthropic_model == DEFAULT_ANTHROPIC_MODEL
 
 
 def test_dotenv_does_not_override_real_environment(tmp_path):
