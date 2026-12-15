@@ -11,6 +11,7 @@ from bot.affiliate import REPLY_ERROR as AFFILIATE_REPLY_ERROR
 from bot.handler import REPLY_GENERIC_ERROR
 from bot.presentation import (
     AFFILIATE_BUTTON_ID,
+    affiliate_reply_embed,
     brand_for_client,
     embed_for_reply,
     make_embed,
@@ -217,7 +218,7 @@ class AffiliateEmailModal(discord.ui.Modal):
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         logger.error("affiliate modal failed")
         embed = interaction.client.branded(
-            make_embed("Let's try that again", AFFILIATE_REPLY_ERROR, tone="error")
+            affiliate_reply_embed("Let's try that again", AFFILIATE_REPLY_ERROR, tone="error")
         )
         try:
             if interaction.response.is_done():

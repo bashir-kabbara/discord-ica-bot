@@ -22,16 +22,17 @@ from bot.affiliate import (
 )
 from bot.config import Settings
 from bot.presentation import (
-    AFFILIATE_BOT_NAME,
+    AFFILIATE_AUTHOR,
     AFFILIATE_BUTTON_ID,
-    AFFILIATE_CONTENT,
     AFFILIATE_FOOTER,
+    AFFILIATE_LEGACY_MARKER,
     AFFILIATE_POINTER,
     AFFILIATE_POINTER_DELETE_AFTER,
     AFFILIATE_WRONG_CHANNEL,
+    affiliate_banner_file,
     affiliate_embed,
-    apply_avatar,
-    make_embed,
+    affiliate_reply_embed,
+    avatar_url_from,
 )
 from bot.views import AffiliateEmailModal, AffiliateView
 
@@ -93,7 +94,10 @@ class AffiliateBot(discord.Client):
             avatar = getattr(self.user, "display_avatar", None)
             url = getattr(avatar, "url", None)
         embed.set_footer(text=AFFILIATE_FOOTER)
-        return apply_avatar(embed, url, name=AFFILIATE_BOT_NAME)
+        embed.set_author(name=AFFILIATE_AUTHOR, icon_url=url) if url else embed.set_author(name=AFFILIATE_AUTHOR)
+        if url:
+            embed.set_thumbnail(url=url)
+        return embed
 
     def _message_in_affiliate(self, message: discord.Message) -> bool:
         channel = message.channel
@@ -128,7 +132,7 @@ class AffiliateBot(discord.Client):
         )
 
     async def send_affiliate_wrong_channel(self, interaction: discord.Interaction) -> None:
-        embed = self.branded(make_embed("Wrong channel", AFFILIATE_WRONG_CHANNEL, tone="warning"))
+        embed = self.branded(affiliate_reply_embed("Wrong channel", AFFILIATE_WRONG_CHANNEL, tone="warning"))
         try:
             if interaction.response.is_done():
                 await interaction.followup.send(embed=embed, ephemeral=True)
@@ -151,13 +155,13 @@ class AffiliateBot(discord.Client):
             )
         except Exception:
             logger.error("affiliate lookup failed")
-            embed = self.branded(make_embed("Let's try that again", REPLY_ERROR, tone="error"))
+            embed = self.branded(affiliate_reply_embed("Let's try that again", REPLY_ERROR, tone="error"))
             try:
                 await interaction.followup.send(embed=embed, ephemeral=True)
             except discord.HTTPException:
                 logger.error("failed to send affiliate link reply")
             return
-        embed = self.branded(make_embed(outcome.title, outcome.reply, tone=outcome.tone))
+        embed = self.branded(affiliate_reply_embed(outcome.title, outcome.reply, tone=outcome.tone))
         try:
             await interaction.followup.send(embed=embed, ephemeral=True)
         except discord.HTTPException:
@@ -239,7 +243,7 @@ class AffiliateBot(discord.Client):
         if not self._from_us(message):
             return False
         content = message.content or ""
-        if AFFILIATE_CONTENT and AFFILIATE_CONTENT in content:
+        if AFFILIATE_LEGACY_MARKER in content:
             return True
         for row in getattr(message, "components", ()) or ():
             for child in getattr(row, "children", ()) or ():
@@ -249,18 +253,25 @@ class AffiliateBot(discord.Client):
 
     async def _install_affiliate_panel(self, channel) -> None:
         existing = await self._find_affiliate_panel(channel)
-        embed = self.branded(affiliate_embed())
+        banner = affiliate_banner_file()
+        embed = affiliate_embed(avatar_url=avatar_url_from(self), with_banner=banner is not None)
         view = AffiliateView()
         if existing is not None:
+            edit_args = dict(content=None, embed=embed, view=view)
+            if banner is not None:
+                edit_args["attachments"] = [banner]
             try:
-                await existing.edit(content=AFFILIATE_CONTENT, embed=embed, view=view)
+                await existing.edit(**edit_args)
             except discord.HTTPException:
                 logger.exception("could not update affiliate panel")
                 return
             message = existing
         else:
             try:
-                message = await channel.send(content=AFFILIATE_CONTENT, embed=embed, view=view)
+                send_args = dict(embed=embed, view=view)
+                if banner is not None:
+                    send_args["file"] = banner
+                message = await channel.send(**send_args)
             except discord.HTTPException:
                 logger.exception("could not post affiliate panel")
                 return
@@ -293,7 +304,7 @@ class AffiliateBot(discord.Client):
     async def _affiliate_pointer(self, message: discord.Message) -> None:
         if message.type not in (discord.MessageType.default, discord.MessageType.reply):
             return
-        embed = self.branded(make_embed("Use the button", AFFILIATE_POINTER, tone="info"))
+        embed = self.branded(affiliate_reply_embed("Use the button", AFFILIATE_POINTER, tone="info"))
         try:
             await message.reply(
                 embed=embed,

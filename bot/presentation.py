@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import discord
 
 BOT_NAME = "ProfitBuddy Access Helper"
@@ -142,16 +144,40 @@ def welcome_embed(*, avatar_url: str | None = None) -> discord.Embed:
 
 # ICA Affiliate Link Helper. Separate Discord app from ProfitBuddy Access Helper.
 AFFILIATE_BOT_NAME = "ICA Affiliate Link Helper"
-AFFILIATE_FOOTER = "ICA Affiliate Link Helper • Inner Circle Academy"
+AFFILIATE_AUTHOR = "Inner Circle Academy"
+AFFILIATE_FOOTER = "ICA Affiliate Link Helper \u2022 Inner Circle Academy"
 AFFILIATE_BUTTON_ID = "aff:get"
-AFFILIATE_MARKER = "\u200b\u2060aff\u2060\u200b"
-AFFILIATE_CONTENT = AFFILIATE_MARKER
-AFFILIATE_TITLE = "Your personal affiliate link"
+# Older panels carried this hidden marker, with a visible "aff" in the middle.
+# New panels have no message text. The marker is only used to find old ones.
+AFFILIATE_LEGACY_MARKER = "\u200b\u2060aff\u2060\u200b"
+AFFILIATE_CONTENT = None
+
+# Inner Circle Academy gold on dark.
+AFFILIATE_GOLD = 0xF2B632
+AFFILIATE_AMBER = 0xE8872B
+AFFILIATE_RED = 0xD64545
+AFFILIATE_COLORS = {
+    "info": AFFILIATE_GOLD,
+    "success": AFFILIATE_GOLD,
+    "warning": AFFILIATE_AMBER,
+    "error": AFFILIATE_RED,
+}
+
+AFFILIATE_BANNER_FILENAME = "affiliate_banner.jpg"
+AFFILIATE_BANNER_PATH = Path(__file__).resolve().parent.parent / "assets" / AFFILIATE_BANNER_FILENAME
+
+AFFILIATE_TITLE = "\U0001f517  Get your personal affiliate link"
 AFFILIATE_DESCRIPTION = (
-    "Your SideShift affiliate link is personal, so it is never posted in this channel.\n\n"
-    "Tap **Get my affiliate link** and enter the email you use with SideShift. "
-    "I'll reply so only you can see the link.\n\n"
-    "You can also use `/affiliate-link`."
+    "Your SideShift affiliate link is **yours alone**, so I send it privately.\n\n"
+    "1\ufe0f\u20e3  Tap **Get my affiliate link** below\n"
+    "2\ufe0f\u20e3  Enter the email you use with SideShift\n"
+    "3\ufe0f\u20e3  Get your private link, visible only to you \u2728\n\n"
+    "Prefer typing? Use `/affiliate-link`."
+)
+AFFILIATE_PRIVACY_NAME = "\U0001f512  Private by design"
+AFFILIATE_PRIVACY_TEXT = (
+    "Links are never posted in this channel, and they are only available "
+    "to current Inner Circle Academy creators."
 )
 AFFILIATE_POINTER = (
     "Tap **Get my affiliate link**, or use `/affiliate-link`. "
@@ -161,10 +187,51 @@ AFFILIATE_POINTER_DELETE_AFTER = 30
 AFFILIATE_WRONG_CHANNEL = "This only works in #get-personal-affiliate-link."
 
 
-def affiliate_embed(*, avatar_url: str | None = None) -> discord.Embed:
-    embed = make_embed(AFFILIATE_TITLE, AFFILIATE_DESCRIPTION, tone="info", avatar_url=avatar_url)
+def affiliate_banner_file():
+    """The panel banner as an upload, or None when the file is not shipped."""
+    try:
+        if not AFFILIATE_BANNER_PATH.is_file():
+            return None
+        return discord.File(str(AFFILIATE_BANNER_PATH), filename=AFFILIATE_BANNER_FILENAME)
+    except OSError:
+        return None
+
+
+def affiliate_reply_embed(
+    title: str,
+    description: str,
+    *,
+    tone: str = "info",
+    avatar_url: str | None = None,
+) -> discord.Embed:
+    """Gold ICA styling for the private replies. Same look as the panel."""
+    embed = discord.Embed(
+        title=(title or "Your affiliate link")[:256],
+        description=(description or "")[:4096],
+        color=AFFILIATE_COLORS.get(tone, AFFILIATE_GOLD),
+    )
     embed.set_footer(text=AFFILIATE_FOOTER)
-    return apply_avatar(embed, avatar_url, name=AFFILIATE_BOT_NAME)
+    embed.set_author(name=AFFILIATE_AUTHOR, icon_url=avatar_url) if avatar_url else embed.set_author(name=AFFILIATE_AUTHOR)
+    if avatar_url:
+        embed.set_thumbnail(url=avatar_url)
+    return embed
+
+
+def affiliate_embed(*, avatar_url: str | None = None, with_banner: bool = True) -> discord.Embed:
+    embed = discord.Embed(
+        title=AFFILIATE_TITLE,
+        description=AFFILIATE_DESCRIPTION,
+        color=AFFILIATE_GOLD,
+    )
+    embed.add_field(name=AFFILIATE_PRIVACY_NAME, value=AFFILIATE_PRIVACY_TEXT, inline=False)
+    embed.set_footer(text=AFFILIATE_FOOTER)
+    if avatar_url:
+        embed.set_author(name=AFFILIATE_AUTHOR, icon_url=avatar_url)
+    else:
+        embed.set_author(name=AFFILIATE_AUTHOR)
+    if with_banner:
+        embed.set_image(url=f"attachment://{AFFILIATE_BANNER_FILENAME}")
+    return embed
 
 
 def brand_for_client(client, embed: discord.Embed) -> discord.Embed:
