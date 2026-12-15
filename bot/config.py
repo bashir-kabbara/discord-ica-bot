@@ -10,6 +10,10 @@ DEFAULT_AUDIT_PATH = "audit.jsonl"
 DEFAULT_RATE_LIMIT_MAX = 3
 DEFAULT_RATE_LIMIT_WINDOW_SECONDS = 600
 DEFAULT_ANTHROPIC_MODEL = "claude-haiku-4-5"
+# ICA Creators #get-personal-affiliate-link. Used only when BOT_MODE=affiliate.
+DEFAULT_AFFILIATE_CHANNEL_ID = "1582419838486188032"
+BOT_MODE_PROFITBUDDY = "profitbuddy"
+BOT_MODE_AFFILIATE = "affiliate"
 
 
 class ConfigError(Exception):
@@ -30,10 +34,18 @@ class Settings:
     rate_limit_window_seconds: int = DEFAULT_RATE_LIMIT_WINDOW_SECONDS
     anthropic_api_key: str | None = None
     anthropic_model: str = DEFAULT_ANTHROPIC_MODEL
+    bot_mode: str = BOT_MODE_PROFITBUDDY
+    affiliate_channel_id: str = DEFAULT_AFFILIATE_CHANNEL_ID
+    affiliate_lookup_url: str | None = None
 
     @property
     def secrets(self) -> tuple[str, ...]:
-        values = [self.discord_bot_token, self.profitbuddy_api_key, self.anthropic_api_key or ""]
+        values = [
+            self.discord_bot_token,
+            self.profitbuddy_api_key,
+            self.anthropic_api_key or "",
+            self.affiliate_lookup_url or "",
+        ]
         return tuple(v for v in values if v)
 
 
@@ -105,6 +117,15 @@ def _user_agent(env: dict[str, str]) -> str:
     return value
 
 
+def _affiliate_channel_id(env: dict[str, str]) -> str:
+    value = (env.get("AFFILIATE_CHANNEL_ID") or "").strip()
+    if not value:
+        return DEFAULT_AFFILIATE_CHANNEL_ID
+    if not value.isdigit():
+        raise ConfigError("AFFILIATE_CHANNEL_ID must be a numeric Discord channel id")
+    return value
+
+
 def _api_key(env: dict[str, str]) -> str:
     value = _required(env, "PROFITBUDDY_API_KEY")
     if value.startswith("/") or value.startswith("."):
@@ -114,8 +135,22 @@ def _api_key(env: dict[str, str]) -> str:
     return value
 
 
+def _bot_mode(env: dict[str, str]) -> str:
+    value = (env.get("BOT_MODE") or BOT_MODE_PROFITBUDDY).strip().lower()
+    if value not in {BOT_MODE_PROFITBUDDY, BOT_MODE_AFFILIATE}:
+        raise ConfigError("BOT_MODE must be profitbuddy or affiliate")
+    return value
+
+
 def load_settings(environ: dict[str, str] | None = None) -> Settings:
     env = os.environ if environ is None else environ
+    if _bot_mode(env) == BOT_MODE_AFFILIATE:
+        return _load_affiliate_settings(env)
+    return _load_profitbuddy_settings(env)
+
+
+def _load_profitbuddy_settings(env: dict[str, str]) -> Settings:
+    """Current ProfitBuddy process. Affiliate env vars are ignored."""
     channel_id = _required(env, "DISCORD_CHANNEL_ID")
     if not channel_id.isdigit():
         raise ConfigError("DISCORD_CHANNEL_ID must be a numeric Discord channel id")
@@ -134,4 +169,19 @@ def load_settings(environ: dict[str, str] | None = None) -> Settings:
         ),
         anthropic_api_key=_optional(env, "ANTHROPIC_API_KEY"),
         anthropic_model=(env.get("ANTHROPIC_MODEL") or "").strip() or DEFAULT_ANTHROPIC_MODEL,
+        bot_mode=BOT_MODE_PROFITBUDDY,
+    )
+
+
+def _load_affiliate_settings(env: dict[str, str]) -> Settings:
+    """Second Railway service. Does not read ProfitBuddy or Anthropic settings."""
+    return Settings(
+        discord_bot_token=_required(env, "DISCORD_BOT_TOKEN"),
+        channel_id="",
+        profitbuddy_api_key="",
+        current_creators_path=_required(env, "CURRENT_CREATORS_PATH"),
+        guild_id=_optional_snowflake(env, "DISCORD_GUILD_ID"),
+        bot_mode=BOT_MODE_AFFILIATE,
+        affiliate_channel_id=_affiliate_channel_id(env),
+        affiliate_lookup_url=_optional(env, "AFFILIATE_LOOKUP_URL"),
     )

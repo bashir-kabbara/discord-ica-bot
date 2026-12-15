@@ -7,8 +7,14 @@ import logging
 
 import discord
 
+from bot.affiliate import REPLY_ERROR as AFFILIATE_REPLY_ERROR
 from bot.handler import REPLY_GENERIC_ERROR
-from bot.presentation import brand_for_client, embed_for_reply, make_embed
+from bot.presentation import (
+    AFFILIATE_BUTTON_ID,
+    brand_for_client,
+    embed_for_reply,
+    make_embed,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -191,3 +197,56 @@ class ConfirmView(discord.ui.View):
         super().__init__(timeout=1800)
         self.add_item(ConfirmButton(token))
         self.add_item(CancelButton(token))
+
+
+class AffiliateEmailModal(discord.ui.Modal):
+    def __init__(self):
+        super().__init__(title="Your SideShift email")
+        self.email = discord.ui.TextInput(
+            label="Email you use with SideShift",
+            placeholder="you@example.com",
+            required=True,
+            max_length=200,
+            custom_id="aff:email",
+        )
+        self.add_item(self.email)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.client.answer_affiliate(interaction, str(self.email.value or ""))
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        logger.error("affiliate modal failed")
+        embed = interaction.client.branded(
+            make_embed("Let's try that again", AFFILIATE_REPLY_ERROR, tone="error")
+        )
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(embed=embed, ephemeral=True)
+            else:
+                await interaction.response.send_message(embed=embed, ephemeral=True)
+        except discord.HTTPException:
+            logger.warning("could not send affiliate modal error reply")
+
+
+async def open_affiliate_modal(interaction: discord.Interaction) -> None:
+    client = interaction.client
+    if not await client.interaction_in_affiliate(interaction):
+        await client.send_affiliate_wrong_channel(interaction)
+        return
+    await interaction.response.send_modal(AffiliateEmailModal())
+
+
+class AffiliateView(discord.ui.View):
+    """Persistent panel button. custom_id stays stable across restarts."""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(
+        label="Get my affiliate link",
+        style=discord.ButtonStyle.success,
+        custom_id=AFFILIATE_BUTTON_ID,
+        emoji="🔗",
+    )
+    async def get_link(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await open_affiliate_modal(interaction)

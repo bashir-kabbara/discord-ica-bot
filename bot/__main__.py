@@ -1,14 +1,20 @@
-"""Start the always-on Discord bot. Loads .env if present, then requires real env vars."""
+"""Start the always-on Discord bot. Loads .env if present, then requires real env vars.
+
+BOT_MODE=profitbuddy (the default) is the ProfitBuddy access helper.
+BOT_MODE=affiliate is a separate process: ICA Affiliate Link Helper only.
+"""
 
 from __future__ import annotations
 
 import logging
 import sys
 
+from bot.affiliate import build_affiliate_service
+from bot.affiliate_app import AffiliateBot
 from bot.allowlist import AllowlistStore
 from bot.assistant import Assistant
 from bot.audit import JsonlAuditLog
-from bot.config import ConfigError, load_dotenv, load_settings
+from bot.config import BOT_MODE_AFFILIATE, ConfigError, Settings, load_dotenv, load_settings
 from bot.discord_app import ProfitBuddyBot
 from bot.handler import Handler
 from bot.profitbuddy import ProfitBuddyClient
@@ -37,14 +43,7 @@ class _RedactFilter(logging.Filter):
         return True
 
 
-def main() -> None:
-    load_dotenv()
-    try:
-        settings = load_settings()
-    except ConfigError as exc:
-        print(str(exc), file=sys.stderr)
-        raise SystemExit(2) from exc
-
+def _configure_logging(settings: Settings) -> None:
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
@@ -54,12 +53,20 @@ def main() -> None:
     for handler in logging.getLogger().handlers:
         handler.addFilter(redact)
 
+
+def build_runtime(settings: Settings):
+    """The Discord client for this process. Does not connect."""
+    allowlist = AllowlistStore(settings.current_creators_path)
+    if settings.bot_mode == BOT_MODE_AFFILIATE:
+        affiliate = build_affiliate_service(settings, allowlist)
+        affiliate.warn_if_unconfigured()
+        return AffiliateBot(settings, affiliate)
     client = ProfitBuddyClient(
         api_key=settings.profitbuddy_api_key,
         user_agent=settings.user_agent,
     )
     handler = Handler(
-        allowlist=AllowlistStore(settings.current_creators_path),
+        allowlist=allowlist,
         client=client,
         rate_limiter=RateLimiter(
             max_actions=settings.rate_limit_max,
@@ -75,7 +82,19 @@ def main() -> None:
             handler=handler,
             secrets=settings.secrets,
         )
-    bot = ProfitBuddyBot(settings, handler, assistant=assistant)
+    return ProfitBuddyBot(settings, handler, assistant=assistant)
+
+
+def main() -> None:
+    load_dotenv()
+    try:
+        settings = load_settings()
+    except ConfigError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(2) from exc
+
+    _configure_logging(settings)
+    bot = build_runtime(settings)
     bot.run(settings.discord_bot_token, log_handler=None)
 
 

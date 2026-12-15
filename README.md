@@ -2,6 +2,8 @@
 
 Always-on Discord bot for one channel. A current SideShift creator reports **their own** ProfitBuddy problem (no access, the invite never arrived, or the account is broken). The bot fixes **that email** through the ProfitBuddy creators webhook API. Nobody has to be in the loop.
 
+The same repo also runs a second bot, ICA Affiliate Link Helper, when `BOT_MODE=affiliate`. That process is separate: its own Discord application, token, name, and avatar. The default `BOT_MODE=profitbuddy` does not load the affiliate feature.
+
 They can say it in plain words, tap a button, or use a slash command. Plain words go to Claude when `ANTHROPIC_API_KEY` is set. The buttons and slash commands always work, including when that key is missing or the assistant is down.
 
 It is not an invite tool. It will not add a friend, onboard a new person, or send access to an email that is not already on the current-creator list.
@@ -13,7 +15,7 @@ The only time it calls `POST /invite` is:
 
 ## Chat, buttons, and slash commands
 
-The bot only reads `DISCORD_CHANNEL_ID`, plus threads it opens under that channel. Other channels and DMs are ignored, even if they mention the bot. Bot messages are ignored. It does not guess an email from a Discord username.
+The bot only reads `DISCORD_CHANNEL_ID` (the `#profitbuddy-access-issues` channel), plus threads it opens under that channel. The channel is found by that id, not by its name. Other channels and DMs are ignored, even if they mention the bot. Bot messages are ignored. It does not guess an email from a Discord username.
 
 On startup it posts a welcome message, or updates the existing one (the message with the `pb:fix` button, or the welcome marker). It does not post a second copy. It pins that message when it has permission. The welcome is from ProfitBuddy Access Helper and says to type an issue or tap a button. The buttons are **Fix my access**, **Recreate account**, and **Remove account**. Each opens a modal that asks for the SideShift email, then runs the same checks as the slash commands. The button ids are fixed, so they keep working after a restart.
 
@@ -30,9 +32,52 @@ Without the API key, the buttons and slash commands still work, and the plain-se
 
 Slash commands in the same channel do the same jobs without guessing: `/access`, `/recreate`, `/remove`. Each takes the SideShift email. There is no `/invite` command.
 
+## ICA Affiliate Link Helper
+
+This is a second process from the same repo, not a second channel on the ProfitBuddy bot. Create another Discord application named `ICA Affiliate Link Helper`, with its own token and avatar. Deploy it as its own service with `BOT_MODE=affiliate`. Leave `BOT_MODE` unset on the existing ProfitBuddy service.
+
+It only listens in `#get-personal-affiliate-link`. Every other channel, including `#profitbuddy-access-issues`, is ignored. It does not run ProfitBuddy access, threads, or Claude. It starts without `PROFITBUDDY_API_KEY` or `ANTHROPIC_API_KEY`, because it does not read them.
+
+On startup it posts one panel, or edits the panel it already posted (the message with the `aff:get` button). It pins that panel when it has Manage Messages. The button **Get my affiliate link** opens a modal for the SideShift email. The reply is ephemeral, so only that person can see the link. `/affiliate-link` does the same thing: with no email it opens the modal, and with an email option it replies ephemerally.
+
+A normal message in that channel does not look anything up. The bot points at the button and deletes its hint after 30 seconds. If it has Manage Messages it also deletes the person's message, so an email typed in public does not stay there. Missing that permission is ignored.
+
+Only an email on the current-creator allowlist gets a link. The allowlist is the same file ProfitBuddy uses (`CURRENT_CREATORS_PATH`), read again on every lookup, aliases included. Anyone else sees: "I couldn't find an active creator with that email; double-check the email you use on SideShift or ask the team." The bot looks up the one email they typed. It does not invite anyone, and it does not look up a second person.
+
+The lookup is a Google Apps Script web app. `AFFILIATE_LOOKUP_URL` is the full URL, including `?key=`. That value is a secret and is never logged. The bot POSTs `{"email": "<canonical email>"}` and follows the 302 to `script.googleusercontent.com`. The JSON field `affiliate_link` is shown only when `found` is true. A `found: false` response includes a generic fallback link, and that fallback is thrown away. HTTP errors and timeouts become "try again in a few minutes", never a raw error. If `AFFILIATE_LOOKUP_URL` is unset, the bot logs a warning, stays up, and says affiliate links are temporarily unavailable.
+
+Each Discord user gets 5 lookups per 10 minutes. That includes emails that are not on the list, so the channel cannot be used to enumerate creators.
+
+The channel id defaults to `1582419838486188032` in the ICA Creators server (`1577755767942029432`). Set `AFFILIATE_CHANNEL_ID` to point somewhere else. If that id cannot be fetched, the bot looks up a text channel named `get-personal-affiliate-link`, preferring `DISCORD_GUILD_ID` and then the ICA Creators server.
+
+Invite this application with scopes `bot` and `applications.commands`, and permission integer `93184`:
+
+```
+https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot%20applications.commands&permissions=93184
+```
+
+That integer is View Channel, Send Messages, Embed Links, Read Message History, and Manage Messages. Manage Messages pins the panel and deletes plain messages. Without it, the panel is still posted and the hint still appears. Do not grant Administrator. No thread permissions are required.
+
+Privileged gateway intents: turn **Message Content Intent** on. Server Members Intent and Presence Intent stay off. The process requests only the Guilds, Guild Messages, and Message Content intents.
+
+Slash commands sync on startup the same way as the ProfitBuddy bot. Set `DISCORD_GUILD_ID` to `1577755767942029432` so `/affiliate-link` shows up immediately. The `applications.commands` scope has to be on this new application. The ProfitBuddy bot's invite does not cover it.
+
+Env vars for this service:
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `BOT_MODE` | yes | `affiliate` |
+| `DISCORD_BOT_TOKEN` | yes | Token from the ICA Affiliate Link Helper application |
+| `CURRENT_CREATORS_PATH` | yes | Same allowlist JSON the ProfitBuddy bot reads |
+| `AFFILIATE_LOOKUP_URL` | no | Full Apps Script URL, including `?key=`. Secret. If empty, replies say the feature is temporarily unavailable |
+| `AFFILIATE_CHANNEL_ID` | no | Default `1582419838486188032` |
+| `DISCORD_GUILD_ID` | no | Set to `1577755767942029432` so the slash command syncs immediately |
+
+`PROFITBUDDY_API_KEY`, `DISCORD_CHANNEL_ID`, and `ANTHROPIC_API_KEY` are not read in this mode.
+
 ## What a plain sentence does
 
-These rows are what a sentence does when the assistant is off. Slash commands, buttons, and a confirmed tool end at the same outcome.
+On the ProfitBuddy bot, these rows are what a sentence does when the assistant is off. Slash commands, buttons, and a confirmed tool end at the same outcome.
 
 | They say | What happens |
 | --- | --- |
@@ -109,7 +154,7 @@ Do this while logged into the Discord account that owns the server (`info@scalin
 
    Choose the server and authorize. Do not grant Administrator.
 4. In Discord, turn on Developer Mode: User Settings → Advanced → Developer Mode.
-5. Create a channel that is only for these reports, for example `#profitbuddy-access`. If the channel is private, add the bot's role to that channel or it cannot see messages.
+5. Create a channel that is only for these reports, for example `#profitbuddy-access-issues`. If the channel is private, add the bot's role to that channel or it cannot see messages.
 6. Right-click the channel → **Copy Channel ID**. That is `DISCORD_CHANNEL_ID`.
 7. Right-click the server icon → **Copy Server ID**. That is `DISCORD_GUILD_ID`. Set it so slash commands show up on restart instead of waiting up to an hour for a global sync. Set it before the first start and leave it set.
 8. Optional: create a private staff channel, add the bot, and copy its ID into `DISCORD_LOG_CHANNEL_ID`.
@@ -127,8 +172,9 @@ Edit `.env`. Never commit that file.
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | `DISCORD_BOT_TOKEN` | yes | Bot token from the Developer Portal |
-| `DISCORD_CHANNEL_ID` | yes | The one channel the bot listens to |
-| `PROFITBUDDY_API_KEY` | yes | ProfitBuddy webhook key itself. Not a file path |
+| `BOT_MODE` | no | `profitbuddy` (default) or `affiliate`. The existing service leaves this unset |
+| `DISCORD_CHANNEL_ID` | profitbuddy | ProfitBuddy channel id (`#profitbuddy-access-issues`). Matched by id, not by name. Not read when `BOT_MODE=affiliate` |
+| `PROFITBUDDY_API_KEY` | profitbuddy | ProfitBuddy webhook key itself. Not a file path. Not read when `BOT_MODE=affiliate` |
 | `CURRENT_CREATORS_PATH` | yes | Path to the allowlist JSON |
 | `DISCORD_LOG_CHANNEL_ID` | no | Staff channel for audit lines |
 | `DISCORD_GUILD_ID` | no | Server ID, so slash commands register immediately |
@@ -136,8 +182,12 @@ Edit `.env`. Never commit that file.
 | `PROFITBUDDY_USER_AGENT` | no | Default `ica-discord-profitbuddy-bot/1.0`. Do not set Python's urllib agent; Cloudflare blocks it |
 | `RATE_LIMIT_MAX` | no | Default `3` actions per user |
 | `RATE_LIMIT_WINDOW_SECONDS` | no | Default `600` |
-| `ANTHROPIC_API_KEY` | no | Enables plain-language chat. If empty, buttons and slash commands still work |
-| `ANTHROPIC_MODEL` | no | Default `claude-haiku-4-5` |
+| `ANTHROPIC_API_KEY` | no | ProfitBuddy mode only. Enables plain-language chat. If empty, buttons and slash commands still work |
+| `ANTHROPIC_MODEL` | no | Default `claude-haiku-4-5`. ProfitBuddy mode only |
+| `AFFILIATE_CHANNEL_ID` | no | Affiliate mode only. Default `1582419838486188032` (`#get-personal-affiliate-link`). Ignored when `BOT_MODE` is `profitbuddy` |
+| `AFFILIATE_LOOKUP_URL` | no | Affiliate mode only. Full Apps Script URL, including `?key=`. Secret. Ignored when `BOT_MODE` is `profitbuddy` |
+
+Slash commands are registered in `setup_hook` on every start. When `DISCORD_GUILD_ID` is set they sync to that server immediately; otherwise Discord can take up to an hour to show a new global command. The ProfitBuddy invite URL already includes the `applications.commands` scope. Re-invite that bot with that scope only if it was originally added without it (in that case `/access` would be missing too). The affiliate bot is a different application and needs its own invite, documented above.
 
 The API key is read from the environment only. The bot refuses to start if `PROFITBUDDY_API_KEY` looks like a file path.
 
@@ -197,7 +247,7 @@ python -m bot
 
 The process has to stay up. Discord is a websocket, not a request the bot can answer from cron. Leave the terminal running, or use the Docker or systemd setup below. When it is connected, the bot shows online and logs `logged in as ...`.
 
-Outward network it needs: Discord (`discord.com`, `gateway.discord.gg`), `api.profitbuddy.ai`, and `api.anthropic.com` when the assistant is enabled.
+Outward network for the ProfitBuddy process: Discord (`discord.com`, `gateway.discord.gg`), `api.profitbuddy.ai`, and `api.anthropic.com` when the assistant is enabled. The affiliate process needs Discord plus `script.google.com` and `script.googleusercontent.com`. It does not call ProfitBuddy or Anthropic.
 
 ## Run in Docker
 
@@ -256,7 +306,7 @@ WantedBy=multi-user.target
 ## Layout
 
 ```
-bot/                discord.py app, allowlist, ProfitBuddy client, handler, assistant, buttons
+bot/                discord.py app, allowlist, ProfitBuddy client, affiliate bot, handler, assistant, buttons
 bot/dry_run.py      fake ProfitBuddy, no tokens
 tests/              pytest, HTTP and Claude are mocked
 current_creators.example.json

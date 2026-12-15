@@ -90,13 +90,13 @@ def tone_for_reply(reply: str | None) -> str:
     return "info"
 
 
-def apply_avatar(embed: discord.Embed, avatar_url: str | None) -> discord.Embed:
-    """Author name is always the bot. Icon and thumbnail come from its live avatar."""
+def apply_avatar(embed: discord.Embed, avatar_url: str | None, *, name: str = BOT_NAME) -> discord.Embed:
+    """Author name is the bot. Icon and thumbnail come from its live avatar."""
     if avatar_url:
-        embed.set_author(name=BOT_NAME, icon_url=avatar_url)
+        embed.set_author(name=name, icon_url=avatar_url)
         embed.set_thumbnail(url=avatar_url)
     else:
-        embed.set_author(name=BOT_NAME)
+        embed.set_author(name=name)
     return embed
 
 
@@ -138,6 +138,33 @@ def nap_embed(*, avatar_url: str | None = None) -> discord.Embed:
 
 def welcome_embed(*, avatar_url: str | None = None) -> discord.Embed:
     return make_embed(WELCOME_TITLE, WELCOME_DESCRIPTION, tone="info", avatar_url=avatar_url)
+
+
+# ICA Affiliate Link Helper. Separate Discord app from ProfitBuddy Access Helper.
+AFFILIATE_BOT_NAME = "ICA Affiliate Link Helper"
+AFFILIATE_FOOTER = "ICA Affiliate Link Helper • Inner Circle Academy"
+AFFILIATE_BUTTON_ID = "aff:get"
+AFFILIATE_MARKER = "\u200b\u2060aff\u2060\u200b"
+AFFILIATE_CONTENT = AFFILIATE_MARKER
+AFFILIATE_TITLE = "Your personal affiliate link"
+AFFILIATE_DESCRIPTION = (
+    "Your SideShift affiliate link is personal, so it is never posted in this channel.\n\n"
+    "Tap **Get my affiliate link** and enter the email you use with SideShift. "
+    "I'll reply so only you can see the link.\n\n"
+    "You can also use `/affiliate-link`."
+)
+AFFILIATE_POINTER = (
+    "Tap **Get my affiliate link**, or use `/affiliate-link`. "
+    "I'll send the link so only you can see it."
+)
+AFFILIATE_POINTER_DELETE_AFTER = 30
+AFFILIATE_WRONG_CHANNEL = "This only works in #get-personal-affiliate-link."
+
+
+def affiliate_embed(*, avatar_url: str | None = None) -> discord.Embed:
+    embed = make_embed(AFFILIATE_TITLE, AFFILIATE_DESCRIPTION, tone="info", avatar_url=avatar_url)
+    embed.set_footer(text=AFFILIATE_FOOTER)
+    return apply_avatar(embed, avatar_url, name=AFFILIATE_BOT_NAME)
 
 
 def brand_for_client(client, embed: discord.Embed) -> discord.Embed:

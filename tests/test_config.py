@@ -3,7 +3,15 @@ import logging
 import pytest
 
 from bot.__main__ import _RedactFilter
-from bot.config import DEFAULT_ANTHROPIC_MODEL, ConfigError, load_dotenv, load_settings
+from bot.config import (
+    BOT_MODE_AFFILIATE,
+    BOT_MODE_PROFITBUDDY,
+    DEFAULT_AFFILIATE_CHANNEL_ID,
+    DEFAULT_ANTHROPIC_MODEL,
+    ConfigError,
+    load_dotenv,
+    load_settings,
+)
 
 
 def _env(**overrides):
@@ -95,6 +103,85 @@ def test_anthropic_settings_are_optional_and_redacted():
     blank = load_settings(_env(ANTHROPIC_API_KEY="  ", ANTHROPIC_MODEL=""))
     assert blank.anthropic_api_key is None
     assert blank.anthropic_model == DEFAULT_ANTHROPIC_MODEL
+
+
+def _affiliate_env(**overrides):
+    base = {
+        "BOT_MODE": "affiliate",
+        "DISCORD_BOT_TOKEN": "test-discord-token",
+        "CURRENT_CREATORS_PATH": "/data/current_creators.json",
+    }
+    base.update(overrides)
+    return base
+
+
+def test_default_mode_is_profitbuddy_and_ignores_affiliate_settings():
+    settings = load_settings(_env())
+    assert settings.bot_mode == BOT_MODE_PROFITBUDDY
+    url = "https://script.example/macros/s/deploy/exec?key=super-secret-key"
+    explicit = load_settings(
+        _env(
+            BOT_MODE="ProfitBuddy",
+            AFFILIATE_CHANNEL_ID="not-a-channel",
+            AFFILIATE_LOOKUP_URL=url,
+        )
+    )
+    assert explicit.bot_mode == BOT_MODE_PROFITBUDDY
+    assert explicit.affiliate_lookup_url is None
+    assert explicit.channel_id == "123"
+    assert url not in explicit.secrets
+    assert "super-secret-key" not in explicit.secrets
+
+
+def test_affiliate_mode_does_not_need_profitbuddy_or_anthropic_keys():
+    url = "https://script.example/macros/s/deploy/exec?key=super-secret-key"
+    settings = load_settings(
+        _affiliate_env(
+            BOT_MODE="Affiliate",
+            AFFILIATE_LOOKUP_URL=f"  {url}  ",
+            AFFILIATE_CHANNEL_ID=" 42 ",
+            DISCORD_GUILD_ID="1577755767942029432",
+            PROFITBUDDY_API_KEY="/tmp/not-the-key",
+            ANTHROPIC_API_KEY="test-anthropic-key",
+            DISCORD_CHANNEL_ID="general",
+            RATE_LIMIT_MAX="0",
+        )
+    )
+    assert settings.bot_mode == BOT_MODE_AFFILIATE
+    assert settings.profitbuddy_api_key == ""
+    assert settings.channel_id == ""
+    assert settings.anthropic_api_key is None
+    assert settings.affiliate_channel_id == "42"
+    assert settings.affiliate_lookup_url == url
+    assert settings.guild_id == "1577755767942029432"
+    assert url in settings.secrets
+    assert "test-anthropic-key" not in settings.secrets
+    assert "/tmp/not-the-key" not in settings.secrets
+
+    defaults = load_settings(_affiliate_env())
+    assert defaults.affiliate_channel_id == DEFAULT_AFFILIATE_CHANNEL_ID
+    assert defaults.affiliate_channel_id == "1582419838486188032"
+    assert defaults.affiliate_lookup_url is None
+
+    blank = load_settings(_affiliate_env(AFFILIATE_LOOKUP_URL="  "))
+    assert blank.affiliate_lookup_url is None
+
+    with pytest.raises(ConfigError) as caught:
+        load_settings(_affiliate_env(AFFILIATE_CHANNEL_ID="get-personal-affiliate-link"))
+    assert "AFFILIATE_CHANNEL_ID" in str(caught.value)
+    assert "get-personal-affiliate-link" not in str(caught.value)
+
+    with pytest.raises(ConfigError) as missing_token:
+        load_settings(_affiliate_env(DISCORD_BOT_TOKEN=""))
+    assert "DISCORD_BOT_TOKEN" in str(missing_token.value)
+    with pytest.raises(ConfigError) as missing_list:
+        env = _affiliate_env()
+        del env["CURRENT_CREATORS_PATH"]
+        load_settings(env)
+    assert "CURRENT_CREATORS_PATH" in str(missing_list.value)
+    with pytest.raises(ConfigError) as bad_mode:
+        load_settings(_env(BOT_MODE="both"))
+    assert "BOT_MODE" in str(bad_mode.value)
 
 
 def test_dotenv_does_not_override_real_environment(tmp_path):
