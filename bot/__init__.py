@@ -1,8 +1,10 @@
-"""ProfitBuddy Discord self-service bot.
+"""Discord bots for ICA creators.
 
-Creators report their own access problems in one channel. This package
-resends, recreates, or removes that creator's own ProfitBuddy account.
-It does not invite or onboard anyone else.
+BOT_MODE=profitbuddy (the default) resends, recreates, or removes a current
+creator's own ProfitBuddy account. It does not invite or onboard anyone else.
+
+BOT_MODE=affiliate is a separate bot, ICA Affiliate Link Helper. It only
+hands each current creator their own affiliate link.
 """
 
 __version__ = "1.0.0"
