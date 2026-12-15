@@ -49,7 +49,9 @@ REPLY_NEED_EMAIL = "Enter the email you use with SideShift. ✉️"
 REPLY_AMBIGUOUS = "Send just the one email you use with SideShift."
 REPLY_SETUP = "Setup is incomplete, so I can't look up affiliate links right now."
 REPLY_FOUND = (
-    "Here's your personal affiliate link. Only you can see this message. ✨\n\n{link}"
+    "Here's your personal SideShift affiliate link 🎉\n\n"
+    "{link}\n\n"
+    "🔒 Only you can see this message. Share the link with the people you refer."
 )
 
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
@@ -290,7 +292,7 @@ class AffiliateLookup:
 def _found(link: str) -> AffiliateOutcome:
     return AffiliateOutcome(
         kind="found",
-        title="Your affiliate link",
+        title="Your affiliate link is ready ✨",
         reply=REPLY_FOUND.format(link=link),
         tone="success",
         link=link,

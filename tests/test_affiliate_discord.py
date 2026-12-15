@@ -13,9 +13,10 @@ from bot.allowlist import AllowlistStore
 from bot.config import BOT_MODE_AFFILIATE, DEFAULT_AFFILIATE_CHANNEL_ID, Settings
 from bot.discord_app import _is_welcome
 from bot.presentation import (
-    AFFILIATE_BOT_NAME,
+    AFFILIATE_AUTHOR,
+    AFFILIATE_BANNER_FILENAME,
     AFFILIATE_BUTTON_ID,
-    AFFILIATE_CONTENT,
+    AFFILIATE_LEGACY_MARKER,
     AFFILIATE_DESCRIPTION,
     AFFILIATE_FOOTER,
     AFFILIATE_POINTER,
@@ -158,6 +159,8 @@ class PanelChannel:
 
     async def send(self, **kwargs):
         message = PanelMessage(self.author, content=kwargs.get("content", ""), view=kwargs.get("view"))
+        message.kwargs = kwargs
+        message.embed = kwargs.get("embed")
         self.sent.append(message)
         self._history.append(message)
         return message
@@ -213,8 +216,13 @@ def test_panel_copy_is_separate_from_the_profitbuddy_welcome():
     embed = affiliate_embed()
     assert "Get my affiliate link" in embed.description
     assert embed.description == AFFILIATE_DESCRIPTION
-    assert "personal" in embed.description.lower()
-    assert embed.author.name == AFFILIATE_BOT_NAME
+    for step in ("1", "2", "3"):
+        assert step in embed.description
+    assert "/affiliate-link" in embed.description
+    assert any("private" in f.name.lower() for f in embed.fields)
+    assert AFFILIATE_LEGACY_MARKER not in embed.description
+    assert "private" in embed.description.lower()
+    assert embed.author.name == AFFILIATE_AUTHOR
     assert embed.footer.text == AFFILIATE_FOOTER
     assert "ProfitBuddy" not in (embed.footer.text or "")
     view = AffiliateView()
@@ -224,7 +232,7 @@ def test_panel_copy_is_separate_from_the_profitbuddy_welcome():
     assert view.children[0].custom_id == AFFILIATE_BUTTON_ID
     welcome = SimpleNamespace(content=WELCOME_CONTENT, components=[])
     panel = SimpleNamespace(
-        content=AFFILIATE_CONTENT,
+        content=AFFILIATE_LEGACY_MARKER,
         components=[SimpleNamespace(children=[SimpleNamespace(custom_id=AFFILIATE_BUTTON_ID)])],
     )
     assert _is_welcome(welcome)
@@ -246,7 +254,7 @@ def test_plain_messages_in_the_affiliate_channel_do_not_run_profitbuddy():
     reply = message.replies[0]
     assert reply["delete_after"] == AFFILIATE_POINTER_DELETE_AFTER == 30
     assert reply["embed"].description == AFFILIATE_POINTER
-    assert reply["embed"].author.name == AFFILIATE_BOT_NAME
+    assert reply["embed"].author.name == AFFILIATE_AUTHOR
     assert reply["embed"].footer.text == AFFILIATE_FOOTER
     assert "http" not in reply["embed"].description
     assert "creator.one@example.com" not in reply["embed"].description
@@ -315,7 +323,7 @@ def test_slash_command_and_modal_reply_ephemerally_only_in_the_affiliate_channel
     assert sent["ephemeral"] is True
     assert PERSONAL in sent["embed"].description
     assert FALLBACK not in sent["embed"].description
-    assert sent["embed"].author.name == AFFILIATE_BOT_NAME
+    assert sent["embed"].author.name == AFFILIATE_AUTHOR
     assert "ProfitBuddy" not in (sent["embed"].footer.text or "")
 
     wrong = Interaction(bot, _channel(PROFITBUDDY_ID, "profitbuddy-access-issues"))
@@ -370,7 +378,10 @@ def test_panel_is_edited_and_pinned_and_a_missing_pin_permission_is_tolerated():
     _run(bot._install_affiliate_panel(channel))
     assert len(channel.sent) == 1
     panel = channel.sent[0]
-    assert panel.content == AFFILIATE_CONTENT
+    assert not panel.content
+    assert "aff" not in (panel.content or "")
+    assert panel.kwargs["file"].filename == AFFILIATE_BANNER_FILENAME
+    assert panel.embed.image.url == f"attachment://{AFFILIATE_BANNER_FILENAME}"
     assert panel.pinned is True
     assert panel.pin_calls == ["Personal affiliate link"]
     assert any(child.custom_id == AFFILIATE_BUTTON_ID for child in panel.components[0].children)
@@ -378,7 +389,8 @@ def test_panel_is_edited_and_pinned_and_a_missing_pin_permission_is_tolerated():
     _run(bot._install_affiliate_panel(channel))
     assert len(channel.sent) == 1
     assert panel.edits
-    assert panel.edits[-1]["content"] == AFFILIATE_CONTENT
+    assert panel.edits[-1]["content"] is None
+    assert panel.edits[-1]["attachments"][0].filename == AFFILIATE_BANNER_FILENAME
 
     fresh = PanelChannel(AFFILIATE_ID, "get-personal-affiliate-link", bot.user)
     existing = PanelMessage(
