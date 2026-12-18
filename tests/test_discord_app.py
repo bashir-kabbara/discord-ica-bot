@@ -19,6 +19,6 @@ def test_slash_commands_are_self_service_only():
     )
     bot = ProfitBuddyBot(settings, handler)
     names = sorted(command.name for command in bot.tree.get_commands())
-    assert names == ["access", "recreate", "remove"]
+    assert names == ["access", "recreate", "remove", "report"]
     assert "invite" not in names
     assert bot.intents.message_content is True

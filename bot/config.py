@@ -37,6 +37,9 @@ class Settings:
     bot_mode: str = BOT_MODE_PROFITBUDDY
     affiliate_channel_id: str = DEFAULT_AFFILIATE_CHANNEL_ID
     affiliate_lookup_url: str | None = None
+    clickup_api_token: str | None = None
+    clickup_report_list_id: str | None = None
+    report_channel_id: str | None = None
 
     @property
     def secrets(self) -> tuple[str, ...]:
@@ -45,6 +48,7 @@ class Settings:
             self.profitbuddy_api_key,
             self.anthropic_api_key or "",
             self.affiliate_lookup_url or "",
+            self.clickup_api_token or "",
         ]
         return tuple(v for v in values if v)
 
@@ -138,7 +142,7 @@ def _api_key(env: dict[str, str]) -> str:
 def _bot_mode(env: dict[str, str]) -> str:
     value = (env.get("BOT_MODE") or BOT_MODE_PROFITBUDDY).strip().lower()
     if value not in {BOT_MODE_PROFITBUDDY, BOT_MODE_AFFILIATE}:
-        raise ConfigError("BOT_MODE must be profitbuddy or affiliate")
+        raise ConfigError("BOT_MODE must be profitbuddy, affiliate or base")
     return value
 
 
@@ -169,6 +173,12 @@ def _load_profitbuddy_settings(env: dict[str, str]) -> Settings:
         ),
         anthropic_api_key=_optional(env, "ANTHROPIC_API_KEY"),
         anthropic_model=(env.get("ANTHROPIC_MODEL") or "").strip() or DEFAULT_ANTHROPIC_MODEL,
+        clickup_api_token=_optional(env, "CLICKUP_API_TOKEN"),
+        clickup_report_list_id=_optional_snowflake(env, "CLICKUP_REPORT_LIST_ID"),
+        report_channel_id=(
+            _optional_snowflake(env, "REPORT_CHANNEL_ID")
+            or _optional_snowflake(env, "DISCORD_LOG_CHANNEL_ID")
+        ),
         bot_mode=BOT_MODE_PROFITBUDDY,
     )
 
@@ -184,4 +194,10 @@ def _load_affiliate_settings(env: dict[str, str]) -> Settings:
         bot_mode=BOT_MODE_AFFILIATE,
         affiliate_channel_id=_affiliate_channel_id(env),
         affiliate_lookup_url=_optional(env, "AFFILIATE_LOOKUP_URL"),
+        clickup_api_token=_optional(env, "CLICKUP_API_TOKEN"),
+        clickup_report_list_id=_optional_snowflake(env, "CLICKUP_REPORT_LIST_ID"),
+        report_channel_id=(
+            _optional_snowflake(env, "REPORT_CHANNEL_ID")
+            or _optional_snowflake(env, "DISCORD_LOG_CHANNEL_ID")
+        ),
     )

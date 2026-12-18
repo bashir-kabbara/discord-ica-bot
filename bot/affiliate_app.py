@@ -23,6 +23,7 @@ from bot.affiliate import (
 from bot.config import Settings
 from bot.presentation import (
     AFFILIATE_AUTHOR,
+    AFFILIATE_BOT_NAME,
     AFFILIATE_BUTTON_ID,
     AFFILIATE_FOOTER,
     AFFILIATE_LEGACY_MARKER,
@@ -34,6 +35,7 @@ from bot.presentation import (
     affiliate_reply_embed,
     avatar_url_from,
 )
+from bot.report import ReportService, open_report_modal
 from bot.views import AffiliateEmailModal, AffiliateView
 
 logger = logging.getLogger(__name__)
@@ -55,10 +57,14 @@ def build_affiliate_intents() -> discord.Intents:
 
 
 class AffiliateBot(discord.Client):
-    def __init__(self, settings: Settings, affiliate):
+    bot_display_name = AFFILIATE_BOT_NAME
+
+    def __init__(self, settings: Settings, affiliate, reports: ReportService | None = None):
         super().__init__(intents=build_affiliate_intents())
         self.settings = settings
         self.affiliate = affiliate
+        self.reports = reports or ReportService(clickup=None, list_id=None)
+        self.report_channel_id = settings.report_channel_id
         self._resolved_affiliate_channel_id: str | None = None
         self.tree = app_commands.CommandTree(self)
         _register_commands(self)
@@ -87,6 +93,9 @@ class AffiliateBot(discord.Client):
         if not self._message_in_affiliate(message):
             return
         await self._affiliate_pointer(message)
+
+    def reply_embed(self, title: str, text: str, tone: str = "info") -> discord.Embed:
+        return self.branded(affiliate_reply_embed(title, text, tone=tone))
 
     def branded(self, embed: discord.Embed) -> discord.Embed:
         url = None
@@ -334,3 +343,7 @@ def _register_commands(bot: AffiliateBot) -> None:
             await interaction.response.send_modal(AffiliateEmailModal())
             return
         await bot.answer_affiliate(interaction, email)
+
+    @bot.tree.command(name="report", description="Tell the tech team something isn't working")
+    async def report(interaction: discord.Interaction) -> None:
+        await open_report_modal(interaction, "aff")

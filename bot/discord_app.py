@@ -14,7 +14,9 @@ from bot.audit import format_staff_line
 from bot.config import Settings
 from bot.handler import REPLY_GENERIC_ERROR, Handler
 from bot.pending import PendingStore
+from bot.report import ReportService, open_report_modal
 from bot.presentation import (
+    BOT_NAME,
     NAP_TEXT,
     TITLES,
     WELCOME_BUTTON_ID,
@@ -76,11 +78,15 @@ def _is_welcome(message: discord.Message) -> bool:
 
 
 class ProfitBuddyBot(discord.Client):
-    def __init__(self, settings: Settings, handler: Handler, assistant=None):
+    bot_display_name = BOT_NAME
+
+    def __init__(self, settings: Settings, handler: Handler, assistant=None, reports: ReportService | None = None):
         super().__init__(intents=build_intents())
         self.settings = settings
         self.handler = handler
         self.assistant = assistant
+        self.reports = reports or ReportService(clickup=None, list_id=None)
+        self.report_channel_id = settings.report_channel_id
         self.pending = PendingStore()
         self.tree = app_commands.CommandTree(self)
         _register_commands(self)
@@ -300,6 +306,9 @@ class ProfitBuddyBot(discord.Client):
             logger.warning("could not read channel history for the welcome message")
         return None
 
+    def reply_embed(self, title: str, text: str, tone: str = "info") -> discord.Embed:
+        return self.branded(make_embed(title, text, tone=tone))
+
     def branded(self, embed: discord.Embed) -> discord.Embed:
         url = None
         if self.user is not None:
@@ -502,3 +511,10 @@ def _register_commands(bot: ProfitBuddyBot) -> None:
     @app_commands.describe(email="Email on your SideShift creator account")
     async def remove(interaction: discord.Interaction, email: str) -> None:
         await run(interaction, "delete", email)
+
+    @bot.tree.command(
+        name="report",
+        description="Tell the tech team something isn't working",
+    )
+    async def report(interaction: discord.Interaction) -> None:
+        await open_report_modal(interaction, "pb")
