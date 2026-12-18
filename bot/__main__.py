@@ -2,6 +2,7 @@
 
 BOT_MODE=profitbuddy (the default) is the ProfitBuddy access helper.
 BOT_MODE=affiliate is a separate process: ICA Affiliate Link Helper only.
+BOT_MODE=broadcast is a separate process: ICA Broadcast Bot only.
 BOT_MODE=base is a separate process: Base Access Helper (see base_bot/).
 """
 
@@ -16,7 +17,15 @@ from bot.affiliate_app import AffiliateBot
 from bot.allowlist import AllowlistStore
 from bot.assistant import Assistant
 from bot.audit import JsonlAuditLog
-from bot.config import BOT_MODE_AFFILIATE, ConfigError, Settings, load_dotenv, load_settings
+from bot.broadcast_app import BroadcastBot
+from bot.config import (
+    BOT_MODE_AFFILIATE,
+    BOT_MODE_BROADCAST,
+    ConfigError,
+    Settings,
+    load_dotenv,
+    load_settings,
+)
 from bot.discord_app import ProfitBuddyBot
 from bot.handler import Handler
 from bot.profitbuddy import ProfitBuddyClient
@@ -59,6 +68,8 @@ def _configure_logging(settings: Settings) -> None:
 
 def build_runtime(settings: Settings):
     """The Discord client for this process. Does not connect."""
+    if settings.bot_mode == BOT_MODE_BROADCAST:
+        return BroadcastBot(settings)
     allowlist = AllowlistStore(settings.current_creators_path)
     if settings.bot_mode == BOT_MODE_AFFILIATE:
         affiliate = build_affiliate_service(settings, allowlist)

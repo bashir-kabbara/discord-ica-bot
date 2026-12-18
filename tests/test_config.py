@@ -5,12 +5,20 @@ import pytest
 from bot.__main__ import _RedactFilter
 from bot.config import (
     BOT_MODE_AFFILIATE,
+    BOT_MODE_BROADCAST,
     BOT_MODE_PROFITBUDDY,
     DEFAULT_AFFILIATE_CHANNEL_ID,
     DEFAULT_ANTHROPIC_MODEL,
+    DEFAULT_BROADCAST_CHANNEL_ID,
+    DEFAULT_BROADCAST_DM_DELAY_SECONDS,
+    DEFAULT_BROADCAST_EXCLUDED_ROLE_IDS,
+    DEFAULT_BROADCAST_GUILD_ID,
+    DEFAULT_BROADCAST_POSTER_ID,
     ConfigError,
     load_dotenv,
     load_settings,
+    resolve_broadcast_log_path,
+    resolve_broadcast_pending_path,
 )
 
 
@@ -182,6 +190,149 @@ def test_affiliate_mode_does_not_need_profitbuddy_or_anthropic_keys():
     with pytest.raises(ConfigError) as bad_mode:
         load_settings(_env(BOT_MODE="both"))
     assert "BOT_MODE" in str(bad_mode.value)
+
+
+def test_broadcast_mode_is_a_separate_config():
+    settings = load_settings(
+        {
+            "BOT_MODE": "Broadcast",
+            "DISCORD_BOT_TOKEN": "test-discord-token",
+            "PROFITBUDDY_API_KEY": "/tmp/not-the-key",
+            "ANTHROPIC_API_KEY": "test-anthropic-key",
+            "AFFILIATE_LOOKUP_URL": "https://script.example/exec?key=super-secret-key",
+            "DISCORD_CHANNEL_ID": "general",
+            "CURRENT_CREATORS_PATH": "",
+            "BROADCAST_LOG_PATH": "logs/broadcast_log.jsonl",
+        }
+    )
+    assert settings.bot_mode == BOT_MODE_BROADCAST
+    assert settings.profitbuddy_api_key == ""
+    assert settings.channel_id == ""
+    assert settings.current_creators_path == ""
+    assert settings.anthropic_api_key is None
+    assert settings.affiliate_lookup_url is None
+    assert "test-anthropic-key" not in settings.secrets
+    assert "/tmp/not-the-key" not in settings.secrets
+    assert "super-secret-key" not in settings.secrets
+    assert settings.broadcast_test_mode is True
+    assert settings.broadcast_channel_id == DEFAULT_BROADCAST_CHANNEL_ID == "1583525192737751242"
+    assert settings.broadcast_guild_id == DEFAULT_BROADCAST_GUILD_ID == "1577755767942029432"
+    assert settings.broadcast_poster_ids == (DEFAULT_BROADCAST_POSTER_ID,)
+    assert settings.broadcast_test_recipient_ids == (DEFAULT_BROADCAST_POSTER_ID,)
+    assert settings.broadcast_excluded_role_ids == DEFAULT_BROADCAST_EXCLUDED_ROLE_IDS
+    assert DEFAULT_BROADCAST_EXCLUDED_ROLE_IDS == (
+        "1579886919616041061",
+        "1582439061954498640",
+    )
+    assert settings.broadcast_dm_delay_seconds == DEFAULT_BROADCAST_DM_DELAY_SECONDS == 1.5
+    assert settings.broadcast_log_path == "logs/broadcast_log.jsonl"
+    assert settings.broadcast_pending_path == "logs/broadcast_pending.json"
+    assert settings.broadcast_log_channel_id is None
+
+    live = load_settings(
+        {
+            "BOT_MODE": "broadcast",
+            "DISCORD_BOT_TOKEN": "test-discord-token",
+            "BROADCAST_TEST_MODE": "false",
+            "BROADCAST_POSTER_IDS": "1481074752406814810, 1579574759614845080, 1481074752406814810",
+            "BROADCAST_TEST_RECIPIENT_IDS": "42",
+            "BROADCAST_EXCLUDED_ROLE_IDS": "7",
+            "BROADCAST_DM_DELAY_SECONDS": "0",
+            "BROADCAST_GUILD_ID": "11",
+            "DISCORD_GUILD_ID": "22",
+            "BROADCAST_CHANNEL_ID": "33",
+            "DISCORD_CHANNEL_ID": "44",
+            "BROADCAST_LOG_CHANNEL_ID": "55",
+            "BROADCAST_LOG_PATH": "custom.jsonl",
+            "BROADCAST_PENDING_PATH": "custom-pending.json",
+        }
+    )
+    assert live.broadcast_test_mode is False
+    assert live.broadcast_poster_ids == ("1481074752406814810", "1579574759614845080")
+    assert live.broadcast_test_recipient_ids == ("42",)
+    assert live.broadcast_excluded_role_ids == ("7",)
+    assert live.broadcast_dm_delay_seconds == 0
+    assert live.broadcast_guild_id == "11"
+    assert live.broadcast_channel_id == "33"
+    assert live.channel_id == ""
+    assert live.broadcast_log_channel_id == "55"
+    assert live.broadcast_pending_path == "custom-pending.json"
+
+    from_guild = load_settings(
+        {
+            "BOT_MODE": "broadcast",
+            "DISCORD_BOT_TOKEN": "test-discord-token",
+            "DISCORD_GUILD_ID": "1577755767942029432",
+            "BROADCAST_LOG_PATH": "custom.jsonl",
+        }
+    )
+    assert from_guild.broadcast_guild_id == "1577755767942029432"
+
+    with pytest.raises(ConfigError) as bad_posters:
+        load_settings(
+            {
+                "BOT_MODE": "broadcast",
+                "DISCORD_BOT_TOKEN": "test-discord-token",
+                "BROADCAST_POSTER_IDS": "luke",
+                "BROADCAST_LOG_PATH": "custom.jsonl",
+            }
+        )
+    assert "BROADCAST_POSTER_IDS" in str(bad_posters.value)
+    with pytest.raises(ConfigError):
+        load_settings(
+            {
+                "BOT_MODE": "broadcast",
+                "DISCORD_BOT_TOKEN": "test-discord-token",
+                "BROADCAST_TEST_MODE": "maybe",
+                "BROADCAST_LOG_PATH": "custom.jsonl",
+            }
+        )
+    with pytest.raises(ConfigError):
+        load_settings(
+            {
+                "BOT_MODE": "broadcast",
+                "DISCORD_BOT_TOKEN": "test-discord-token",
+                "BROADCAST_DM_DELAY_SECONDS": "-1",
+                "BROADCAST_LOG_PATH": "custom.jsonl",
+            }
+        )
+    with pytest.raises(ConfigError) as missing_token:
+        load_settings({"BOT_MODE": "broadcast", "BROADCAST_LOG_PATH": "custom.jsonl"})
+    assert "DISCORD_BOT_TOKEN" in str(missing_token.value)
+
+
+def test_other_modes_ignore_broadcast_settings():
+    settings = load_settings(
+        _env(
+            BROADCAST_POSTER_IDS="nope",
+            BROADCAST_TEST_MODE="definitely-not-a-bool",
+            BROADCAST_CHANNEL_ID="content-breakdowns",
+        )
+    )
+    assert settings.bot_mode == BOT_MODE_PROFITBUDDY
+    assert settings.channel_id == "123"
+    assert settings.broadcast_poster_ids == ()
+
+    affiliate = load_settings(
+        _affiliate_env(
+            BROADCAST_TEST_MODE="nope",
+            BROADCAST_DM_DELAY_SECONDS="-5",
+            BROADCAST_POSTER_IDS="luke",
+        )
+    )
+    assert affiliate.bot_mode == BOT_MODE_AFFILIATE
+    assert affiliate.affiliate_channel_id == DEFAULT_AFFILIATE_CHANNEL_ID
+
+
+def test_broadcast_log_path_defaults(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    assert resolve_broadcast_log_path({}, data_dir=str(data)) == str(data / "broadcast_log.jsonl")
+    assert resolve_broadcast_log_path({}, data_dir=str(tmp_path / "missing")) == "broadcast_log.jsonl"
+    assert resolve_broadcast_log_path({"BROADCAST_LOG_PATH": "  custom.jsonl  "}) == "custom.jsonl"
+    assert resolve_broadcast_pending_path({}, "logs/broadcast_log.jsonl") == "logs/broadcast_pending.json"
+    assert resolve_broadcast_pending_path({}, "broadcast_log.jsonl") == "broadcast_pending.json"
+    assert resolve_broadcast_pending_path({"BROADCAST_PENDING_PATH": "pending.json"}, "logs/x.jsonl") == "pending.json"
 
 
 def test_dotenv_does_not_override_real_environment(tmp_path):

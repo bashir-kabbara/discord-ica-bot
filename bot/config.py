@@ -14,6 +14,18 @@ DEFAULT_ANTHROPIC_MODEL = "claude-haiku-4-5"
 DEFAULT_AFFILIATE_CHANNEL_ID = "1582419838486188032"
 BOT_MODE_PROFITBUDDY = "profitbuddy"
 BOT_MODE_AFFILIATE = "affiliate"
+BOT_MODE_BROADCAST = "broadcast"
+# ICA Creators #content-breakdowns. Used only when BOT_MODE=broadcast.
+DEFAULT_BROADCAST_CHANNEL_ID = "1583525192737751242"
+DEFAULT_BROADCAST_GUILD_ID = "1577755767942029432"
+# scalingpartner_86538 (Bachir). Testing default for posters and test recipients.
+DEFAULT_BROADCAST_POSTER_ID = "1481074752406814810"
+# Creator Manager and Content Manager-admin. Live sends skip members with these roles.
+DEFAULT_BROADCAST_EXCLUDED_ROLE_IDS = (
+    "1579886919616041061",
+    "1582439061954498640",
+)
+DEFAULT_BROADCAST_DM_DELAY_SECONDS = 1.5
 
 
 class ConfigError(Exception):
@@ -37,6 +49,16 @@ class Settings:
     bot_mode: str = BOT_MODE_PROFITBUDDY
     affiliate_channel_id: str = DEFAULT_AFFILIATE_CHANNEL_ID
     affiliate_lookup_url: str | None = None
+    broadcast_channel_id: str = ""
+    broadcast_guild_id: str = ""
+    broadcast_poster_ids: tuple[str, ...] = ()
+    broadcast_test_mode: bool = True
+    broadcast_test_recipient_ids: tuple[str, ...] = ()
+    broadcast_excluded_role_ids: tuple[str, ...] = ()
+    broadcast_dm_delay_seconds: float = DEFAULT_BROADCAST_DM_DELAY_SECONDS
+    broadcast_log_path: str = ""
+    broadcast_log_channel_id: str | None = None
+    broadcast_pending_path: str = ""
     clickup_api_token: str | None = None
     clickup_report_list_id: str | None = None
     report_channel_id: str | None = None
@@ -141,15 +163,97 @@ def _api_key(env: dict[str, str]) -> str:
 
 def _bot_mode(env: dict[str, str]) -> str:
     value = (env.get("BOT_MODE") or BOT_MODE_PROFITBUDDY).strip().lower()
-    if value not in {BOT_MODE_PROFITBUDDY, BOT_MODE_AFFILIATE}:
-        raise ConfigError("BOT_MODE must be profitbuddy, affiliate or base")
+    if value not in {BOT_MODE_PROFITBUDDY, BOT_MODE_AFFILIATE, BOT_MODE_BROADCAST}:
+        raise ConfigError("BOT_MODE must be profitbuddy, affiliate, broadcast, or base")
     return value
+
+
+def _bool_env(env: dict[str, str], name: str, default: bool) -> bool:
+    raw = (env.get(name) or "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise ConfigError(f"{name} must be true or false")
+
+
+def _non_negative_float(env: dict[str, str], name: str, default: float) -> float:
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a non-negative number") from exc
+    if value < 0:
+        raise ConfigError(f"{name} must be a non-negative number")
+    return value
+
+
+def _snowflake_list(env: dict[str, str], name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    raw = env.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    parsed: list[str] = []
+    for piece in str(raw).split(","):
+        item = piece.strip()
+        if not item:
+            continue
+        if not item.isdigit():
+            raise ConfigError(f"{name} must be comma-separated numeric Discord ids")
+        if item not in parsed:
+            parsed.append(item)
+    return tuple(parsed) or default
+
+
+def _broadcast_channel_id(env: dict[str, str]) -> str:
+    value = (env.get("BROADCAST_CHANNEL_ID") or "").strip()
+    if not value:
+        return DEFAULT_BROADCAST_CHANNEL_ID
+    if not value.isdigit():
+        raise ConfigError("BROADCAST_CHANNEL_ID must be a numeric Discord channel id")
+    return value
+
+
+def _broadcast_guild_id(env: dict[str, str]) -> str:
+    for name in ("BROADCAST_GUILD_ID", "DISCORD_GUILD_ID"):
+        value = (env.get(name) or "").strip()
+        if not value:
+            continue
+        if not value.isdigit():
+            raise ConfigError(f"{name} must be a numeric Discord id")
+        return value
+    return DEFAULT_BROADCAST_GUILD_ID
+
+
+def resolve_broadcast_log_path(env: dict[str, str], *, data_dir: str = "/data") -> str:
+    """JSONL path. /data/broadcast_log.jsonl when that directory exists, else the local file."""
+    raw = (env.get("BROADCAST_LOG_PATH") or "").strip()
+    if raw:
+        return raw
+    if os.path.isdir(data_dir):
+        return os.path.join(data_dir, "broadcast_log.jsonl")
+    return "broadcast_log.jsonl"
+
+
+def resolve_broadcast_pending_path(env: dict[str, str], log_path: str) -> str:
+    raw = (env.get("BROADCAST_PENDING_PATH") or "").strip()
+    if raw:
+        return raw
+    directory = os.path.dirname(log_path)
+    name = "broadcast_pending.json"
+    return os.path.join(directory, name) if directory else name
 
 
 def load_settings(environ: dict[str, str] | None = None) -> Settings:
     env = os.environ if environ is None else environ
-    if _bot_mode(env) == BOT_MODE_AFFILIATE:
+    mode = _bot_mode(env)
+    if mode == BOT_MODE_AFFILIATE:
         return _load_affiliate_settings(env)
+    if mode == BOT_MODE_BROADCAST:
+        return _load_broadcast_settings(env)
     return _load_profitbuddy_settings(env)
 
 
@@ -180,6 +284,38 @@ def _load_profitbuddy_settings(env: dict[str, str]) -> Settings:
             or _optional_snowflake(env, "DISCORD_LOG_CHANNEL_ID")
         ),
         bot_mode=BOT_MODE_PROFITBUDDY,
+    )
+
+
+def _load_broadcast_settings(env: dict[str, str]) -> Settings:
+    """Third Railway service. Does not read ProfitBuddy, Anthropic, or affiliate settings."""
+    log_path = resolve_broadcast_log_path(env)
+    guild_id = _broadcast_guild_id(env)
+    return Settings(
+        discord_bot_token=_required(env, "DISCORD_BOT_TOKEN"),
+        channel_id="",
+        profitbuddy_api_key="",
+        current_creators_path="",
+        guild_id=guild_id,
+        bot_mode=BOT_MODE_BROADCAST,
+        broadcast_channel_id=_broadcast_channel_id(env),
+        broadcast_guild_id=guild_id,
+        broadcast_poster_ids=_snowflake_list(
+            env, "BROADCAST_POSTER_IDS", (DEFAULT_BROADCAST_POSTER_ID,)
+        ),
+        broadcast_test_mode=_bool_env(env, "BROADCAST_TEST_MODE", True),
+        broadcast_test_recipient_ids=_snowflake_list(
+            env, "BROADCAST_TEST_RECIPIENT_IDS", (DEFAULT_BROADCAST_POSTER_ID,)
+        ),
+        broadcast_excluded_role_ids=_snowflake_list(
+            env, "BROADCAST_EXCLUDED_ROLE_IDS", DEFAULT_BROADCAST_EXCLUDED_ROLE_IDS
+        ),
+        broadcast_dm_delay_seconds=_non_negative_float(
+            env, "BROADCAST_DM_DELAY_SECONDS", DEFAULT_BROADCAST_DM_DELAY_SECONDS
+        ),
+        broadcast_log_path=log_path,
+        broadcast_log_channel_id=_optional_snowflake(env, "BROADCAST_LOG_CHANNEL_ID"),
+        broadcast_pending_path=resolve_broadcast_pending_path(env, log_path),
     )
 
 
