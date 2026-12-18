@@ -11,6 +11,7 @@ import pytest
 
 from bot.affiliate_app import build_affiliate_intents
 from bot.broadcast import (
+    BROADCAST_AMBER,
     BROADCAST_AUTHOR,
     BROADCAST_FOOTER,
     BROADCAST_GOLD,
@@ -348,6 +349,7 @@ def test_content_embed_keeps_links_attachments_and_the_jump_url():
         jump_url=jump,
         payloads=[image, video, photo],
         problems=["raw.mov was too large to re-upload"],
+        avatar_url="https://cdn.example/avatar.png",
     )
     embed = embeds[0]
     assert "https://www.loom.com/share/abc123" in embed.description
@@ -360,9 +362,10 @@ def test_content_embed_keeps_links_attachments_and_the_jump_url():
     assert "image.png" not in notes
     assert "walkthrough.mp4" not in notes
     assert "photo.jpg" not in notes
-    assert embed.author.name == BROADCAST_AUTHOR
+    assert embed.author.name == BROADCAST_AUTHOR == "ICA Broadcast Bot"
     assert embed.footer.text == BROADCAST_FOOTER
     assert embed.color.value == BROADCAST_GOLD
+    assert embed.thumbnail.url == "https://cdn.example/avatar.png"
     hidden = compose_preview_embeds(
         test_mode=True,
         recipients=(Recipient(POSTER, "Bachir", "scalingpartner_86538"),),
@@ -390,14 +393,75 @@ def test_content_embed_keeps_links_attachments_and_the_jump_url():
     assert "Creator 0 (@user0)" in listed
     assert "9000" not in listed
     assert audience_sentence(87) == "Will be sent to 87 creators."
+    assert hidden.color.value == BROADCAST_GOLD
+    assert not pages[1].footer.text
+    branded = compose_preview_embeds(
+        test_mode=True,
+        recipients=(Recipient(POSTER, "Bachir", "scalingpartner_86538"),),
+        avatar_url="https://cdn.example/avatar.png",
+        banner_filename="broadcast_banner.jpg",
+    )[0]
+    assert branded.image.url == "attachment://broadcast_banner.jpg"
+    assert branded.author.name == "ICA Broadcast Bot"
+    assert branded.author.icon_url == "https://cdn.example/avatar.png"
+    assert branded.thumbnail.url == "https://cdn.example/avatar.png"
+    assert branded.footer.text == BROADCAST_FOOTER
+    bare = plan_outbound_messages(
+        prefix_embeds=[],
+        text=LOOM,
+        jump_url=jump,
+        payloads=[video],
+        banner=FilePayload("broadcast_banner.jpg", b"banner", "image/jpeg"),
+        banner_place="content",
+    )
+    assert bare[0].embeds[0].image.url == "attachment://broadcast_banner.jpg"
+    assert [item.filename for item in bare[0].payloads] == ["broadcast_banner.jpg", "walkthrough.mp4"]
+    preview_embeds = compose_preview_embeds(
+        test_mode=True,
+        recipients=(Recipient(POSTER, "Bachir", "scalingpartner_86538"),),
+    )
+    with_post = plan_outbound_messages(
+        prefix_embeds=preview_embeds,
+        text=LOOM,
+        jump_url=jump,
+        payloads=[image, video],
+        banner=FilePayload("broadcast_banner.jpg", b"banner", "image/jpeg"),
+        banner_place="prefix",
+    )
+    assert with_post[0].embeds[0].image.url == "attachment://broadcast_banner.jpg"
+    assert with_post[0].embeds[1].image.url == "attachment://image.png"
+    assert [item.filename for item in with_post[0].payloads] == [
+        "broadcast_banner.jpg",
+        "image.png",
+        "walkthrough.mp4",
+    ]
+    assert with_post[0].embeds[0].footer.text == BROADCAST_FOOTER
+    assert not with_post[0].embeds[1].footer.text
+    crowded = plan_outbound_messages(
+        prefix_embeds=[],
+        text="hello",
+        jump_url=jump,
+        payloads=[FilePayload(f"file-{index}.txt", b"x") for index in range(11)],
+        banner=FilePayload("broadcast_banner.jpg", b"banner", "image/jpeg"),
+        banner_place="content",
+    )
+    assert len(crowded[0].payloads) == 10
+    assert crowded[0].payloads[0].filename == "broadcast_banner.jpg"
+    assert len(crowded[1].payloads) == 2
     report = compose_report_embed(
         test_mode=True,
         delivered=1,
         recipient_count=2,
         failed=[DeliveryFailure("42", "Casey", "casey", "DMs closed (error 50007)")],
+        avatar_url="https://cdn.example/avatar.png",
     )
     assert "TEST MODE" in report.description
     assert "Casey (@casey): DMs closed (error 50007)" in report.fields[0].value
+    assert report.author.name == "ICA Broadcast Bot"
+    assert report.author.icon_url == "https://cdn.example/avatar.png"
+    assert report.thumbnail.url == "https://cdn.example/avatar.png"
+    assert report.footer.text == BROADCAST_FOOTER
+    assert report.color.value == BROADCAST_AMBER
 
 
 def test_failure_reasons_and_rate_limit_retry():
@@ -577,9 +641,17 @@ def test_only_an_allowed_human_in_the_source_channel_gets_a_preview(tmp_path):
     jump = message_jump_url(GUILD, CHANNEL, 999)
     assert jump in content.fields[0].value
     assert all(field.name != "Attachments" for field in content.fields)
-    assert poster.sent[0]["files"][0].filename == "clip.mp4"
-    poster.sent[0]["files"][0].fp.seek(0)
-    assert poster.sent[0]["files"][0].fp.read() == b"mp4"
+    names = [item.filename for item in poster.sent[0]["files"]]
+    assert names[0] == "broadcast_banner.jpg"
+    assert "clip.mp4" in names
+    video = next(item for item in poster.sent[0]["files"] if item.filename == "clip.mp4")
+    video.fp.seek(0)
+    assert video.fp.read() == b"mp4"
+    assert preview.image.url == "attachment://broadcast_banner.jpg"
+    assert preview.author.name == "ICA Broadcast Bot"
+    assert preview.footer.text == BROADCAST_FOOTER
+    assert preview.color.value == BROADCAST_GOLD
+    assert not content.footer.text
     assert [child.item.label for child in view.children] == ["Send", "Cancel", "Show recipients"]
     assert [child.custom_id for child in view.children] == ["bc:send:999", "bc:cancel:999", "bc:people:999"]
     assert message.replies == []
@@ -690,9 +762,15 @@ def test_send_reuploads_attachments_and_links_back(tmp_path):
     assert jump in embed.fields[0].value
     assert embed.url == jump
     assert all(field.name != "Attachments" for field in embed.fields)
-    assert sent[0]["files"][0].filename == "walkthrough.mp4"
-    sent[0]["files"][0].fp.seek(0)
-    assert sent[0]["files"][0].fp.read() == b"video-bytes"
+    assert embed.image.url == "attachment://broadcast_banner.jpg"
+    names = [item.filename for item in sent[0]["files"]]
+    assert names[0] == "broadcast_banner.jpg"
+    assert "walkthrough.mp4" in names
+    video = next(item for item in sent[0]["files"] if item.filename == "walkthrough.mp4")
+    video.fp.seek(0)
+    assert video.fp.read() == b"video-bytes"
+    assert embed.author.name == "ICA Broadcast Bot"
+    assert embed.footer.text == BROADCAST_FOOTER
     assert "TEST MODE" not in embed.description
     assert "TEST MODE" in _texts(interaction)
     record = _records(bot.log.path)[-1]
@@ -1067,9 +1145,15 @@ def test_preview_and_delivery_show_images_inline_and_attach_files(tmp_path):
 
     asyncio.run(run())
     preview_files = poster.sent[0]["files"]
-    assert [item.filename for item in preview_files] == ["image.png", "walkthrough.mp4"]
-    preview_files[0].fp.seek(0)
-    assert preview_files[0].fp.read() == b"\x89PNG-bytes"
+    assert [item.filename for item in preview_files] == [
+        "broadcast_banner.jpg",
+        "image.png",
+        "walkthrough.mp4",
+    ]
+    image_file = next(item for item in preview_files if item.filename == "image.png")
+    image_file.fp.seek(0)
+    assert image_file.fp.read() == b"\x89PNG-bytes"
+    assert _image_url(poster.sent[0]["embeds"][0]) == "attachment://broadcast_banner.jpg"
     content = poster.sent[0]["embeds"][1]
     assert _image_url(content) == "attachment://image.png"
     notes = "\n".join(field.value for field in content.fields)
@@ -1077,6 +1161,7 @@ def test_preview_and_delivery_show_images_inline_and_attach_files(tmp_path):
     assert "walkthrough.mp4" not in notes
     assert _image_url(delivered[0]["embeds"][0]) == "attachment://image.png"
     assert [item.filename for item in delivered[0]["files"]] == ["image.png", "walkthrough.mp4"]
+    assert "broadcast_banner.jpg" not in [item.filename for item in delivered[0]["files"]]
     delivered[0]["files"][1].fp.seek(0)
     assert delivered[0]["files"][1].fp.read() == b"video-bytes"
 

@@ -10,17 +10,20 @@ import inspect
 import io
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 import discord
 
 from bot.presentation import AFFILIATE_AMBER, AFFILIATE_GOLD, AFFILIATE_RED
 
 BROADCAST_BOT_NAME = "ICA Broadcast Bot"
-BROADCAST_AUTHOR = "Inner Circle Academy"
+BROADCAST_AUTHOR = "ICA Broadcast Bot"
 BROADCAST_FOOTER = "ICA Broadcast Bot \u2022 Inner Circle Academy"
 BROADCAST_GOLD = AFFILIATE_GOLD
 BROADCAST_AMBER = AFFILIATE_AMBER
 BROADCAST_RED = AFFILIATE_RED
+BROADCAST_BANNER_FILENAME = "broadcast_banner.jpg"
+BROADCAST_BANNER_PATH = Path(__file__).resolve().parent.parent / "assets" / BROADCAST_BANNER_FILENAME
 
 # Discord's non-boosted upload cap is 10MB. 25MB covers the higher bot limit
 # without trying to push a file the API will reject.
@@ -395,14 +398,42 @@ def clip_text(text: str, limit: int) -> str:
     return text[: limit - 1].rstrip() + "\u2026"
 
 
-def _brand(embed: discord.Embed, avatar_url: str | None) -> discord.Embed:
-    embed.set_footer(text=BROADCAST_FOOTER)
+def _brand(
+    embed: discord.Embed,
+    avatar_url: str | None,
+    *,
+    thumbnail: bool = True,
+    footer: bool = True,
+) -> discord.Embed:
+    """Author icon plus avatar thumbnail, matching the affiliate replies."""
+    if footer:
+        embed.set_footer(text=BROADCAST_FOOTER)
     if avatar_url:
         embed.set_author(name=BROADCAST_AUTHOR, icon_url=avatar_url)
-        embed.set_thumbnail(url=avatar_url)
+        if thumbnail:
+            embed.set_thumbnail(url=avatar_url)
     else:
         embed.set_author(name=BROADCAST_AUTHOR)
     return embed
+
+
+def broadcast_banner_payload() -> FilePayload | None:
+    """The gold banner shipped with the bot, or None when the file is missing."""
+    cached = getattr(broadcast_banner_payload, "_cached", None)
+    if cached is not None:
+        return cached[0]
+    payload = None
+    try:
+        if BROADCAST_BANNER_PATH.is_file():
+            payload = FilePayload(
+                BROADCAST_BANNER_FILENAME,
+                BROADCAST_BANNER_PATH.read_bytes(),
+                "image/jpeg",
+            )
+    except OSError:
+        payload = None
+    broadcast_banner_payload._cached = (payload,)
+    return payload
 
 
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
@@ -504,6 +535,7 @@ def compose_preview_embeds(
     list_error: str | None = None,
     avatar_url: str | None = None,
     description_limit: int = 4096,
+    banner_filename: str | None = None,
 ) -> list[discord.Embed]:
     """Count by default. Names appear only when the poster expands the list."""
     people = tuple(recipients)
@@ -519,16 +551,17 @@ def compose_preview_embeds(
     )
     if test_mode:
         header = f"**TEST MODE**\n{header}"
-    color = BROADCAST_AMBER if test_mode else BROADCAST_GOLD
     embeds = []
     for index, description in enumerate(_preview_chunks(header, lines, description_limit)):
         embed = discord.Embed(
             title="Broadcast preview" if index == 0 else "Recipients",
             description=description,
-            color=color,
+            color=BROADCAST_GOLD,
         )
         if index == 0:
             _brand(embed, avatar_url)
+            if banner_filename:
+                embed.set_image(url=attachment_url(banner_filename))
         embeds.append(embed)
     return embeds
 
@@ -541,6 +574,9 @@ def compose_broadcast_embeds(
     problems: list[str] | None = None,
     avatar_url: str | None = None,
     include_body: bool = True,
+    banner_filename: str | None = None,
+    thumbnail: bool = True,
+    footer: bool = True,
 ) -> list[discord.Embed]:
     """Content embed plus one extra embed per additional image.
 
@@ -573,7 +609,9 @@ def compose_broadcast_embeds(
             )
         if images:
             embed.set_image(url=attachment_url(images[0].filename))
-        embeds.append(_brand(embed, avatar_url))
+        elif banner_filename:
+            embed.set_image(url=attachment_url(banner_filename))
+        embeds.append(_brand(embed, avatar_url, thumbnail=thumbnail, footer=footer))
         extra_images = images[1:]
     else:
         extra_images = images
@@ -605,6 +643,18 @@ class OutboundBatch:
     payloads: tuple[FilePayload, ...]
 
 
+def _payloads_with_unique_names(payloads, reserved: set[str]) -> list[FilePayload]:
+    used = set(reserved)
+    renamed = []
+    for payload in payloads:
+        filename = _unique_filename(payload.filename, used)
+        if filename == payload.filename:
+            renamed.append(payload)
+        else:
+            renamed.append(FilePayload(filename, payload.data, payload.content_type))
+    return renamed
+
+
 def plan_outbound_messages(
     *,
     prefix_embeds,
@@ -613,10 +663,36 @@ def plan_outbound_messages(
     payloads,
     problems=None,
     avatar_url: str | None = None,
+    banner: FilePayload | None = None,
+    banner_place: str = "none",
 ) -> list[OutboundBatch]:
-    """Split files into Discord's 10-per-message limit. Image URLs stay with their files."""
+    """Split files into Discord's 10-per-message limit. Image URLs stay with their files.
+
+    banner_place "prefix" draws the banner on the first preview embed.
+    banner_place "content" draws it on the breakdown only when the post has no image.
+    """
     notes = list(problems or [])
-    groups = file_batches(list(payloads))
+    items = list(payloads)
+    has_image = any(is_image_payload(item) for item in items)
+    use_banner = banner is not None and banner_place in {"prefix", "content"}
+    if banner_place == "content" and has_image:
+        use_banner = False
+    prefix = [embed for embed in prefix_embeds]
+    if use_banner and banner_place == "prefix" and prefix:
+        prefix[0].set_image(url=attachment_url(banner.filename))
+    if use_banner:
+        items = _payloads_with_unique_names(items, {banner.filename})
+    content_banner = banner.filename if use_banner and banner_place == "content" else None
+    # The preview embed already carries the avatar thumbnail and footer.
+    light = bool(prefix)
+    first_room = FILES_PER_MESSAGE - (1 if use_banner else 0)
+    if not items:
+        groups: list[list[FilePayload]] = [[]]
+    else:
+        groups = [items[:first_room]]
+        rest = items[first_room:]
+        if rest:
+            groups.extend(file_batches(rest))
     batches: list[OutboundBatch] = []
     for index, group in enumerate(groups):
         content = compose_broadcast_embeds(
@@ -626,12 +702,17 @@ def plan_outbound_messages(
             problems=notes if index == 0 else [],
             avatar_url=avatar_url,
             include_body=index == 0,
+            banner_filename=content_banner if index == 0 else None,
+            thumbnail=not light,
+            footer=not light,
         )
         if index == 0:
-            embeds = fit_embeds(prefix_embeds, content)
+            embeds = fit_embeds(prefix, content)
+            files = ((banner,) if use_banner else ()) + tuple(group)
         else:
             embeds = content[:10]
-        batches.append(OutboundBatch(tuple(embeds), tuple(group)))
+            files = tuple(group)
+        batches.append(OutboundBatch(tuple(embeds), files))
     return batches
 
 
@@ -654,9 +735,12 @@ def compose_report_embed(
         description += "\nEveryone on the list received it."
     if finished:
         description += "\nThis post will not be broadcast again."
-    color = BROADCAST_AMBER if failed or test_mode else BROADCAST_GOLD
     if failed and not delivered:
         color = BROADCAST_RED
+    elif failed:
+        color = BROADCAST_AMBER
+    else:
+        color = BROADCAST_GOLD
     embed = discord.Embed(
         title="Broadcast report",
         description=clip_text(description, 4096),

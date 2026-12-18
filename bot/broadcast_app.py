@@ -30,6 +30,7 @@ from bot.broadcast import (
     SourceUnavailable,
     allowed_to_dm,
     build_log_record,
+    broadcast_banner_payload,
     compose_preview_embeds,
     compose_report_embed,
     deliver_private_preview,
@@ -620,6 +621,8 @@ class BroadcastBot(discord.Client):
             payloads=payloads,
             problems=problems,
             avatar_url=avatar_url_from(self),
+            banner=broadcast_banner_payload(),
+            banner_place="content",
         )
         for batch in batches:
             current = batch
@@ -876,6 +879,8 @@ class BroadcastBot(discord.Client):
             payloads=context.payloads,
             problems=context.problems,
             avatar_url=avatar_url_from(self),
+            banner=broadcast_banner_payload(),
+            banner_place="prefix",
         )
 
     def _preview_view(self, message_id: str, context: PreviewContext, *, expanded: bool) -> BroadcastPreviewView:
