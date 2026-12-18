@@ -13,6 +13,9 @@ The only time it calls `POST /invite` is:
 1. The person said they themselves don't have access, `POST /resend` came back `not_found`, and the email they typed is a current creator. That invite is a repair of the same email.
 2. The second step of recreate, after `POST /remove` of that same email succeeded.
 
+
+This repo also runs a third bot, **Base Access Helper** (`BOT_MODE=base`), which gets current creators into the free Base course with the Base44 step skipped. See [Base Access Helper](#base-access-helper-second-bot). All three bots have a **Report a problem** button. See [Report a problem](#report-a-problem-all-three-bots).
+
 ## Chat, buttons, and slash commands
 
 The bot only reads `DISCORD_CHANNEL_ID` (the `#profitbuddy-access-issues` channel), plus threads it opens under that channel. The channel is found by that id, not by its name. Other channels and DMs are ignored, even if they mention the bot. Bot messages are ignored. It does not guess an email from a Discord username.
@@ -307,6 +310,9 @@ WantedBy=multi-user.target
 
 ```
 bot/                discord.py app, allowlist, ProfitBuddy client, affiliate bot, handler, assistant, buttons
+bot/report.py       "Report a problem" button, modal and ClickUp/staff filing (all three bots)
+bot/clickup.py      tiny ClickUp create-task client
+base_bot/           Base Access Helper (BOT_MODE=base): handler, enroll providers, claims, assistant, buttons
 bot/dry_run.py      fake ProfitBuddy, no tokens
 tests/              pytest, HTTP and Claude are mocked
 current_creators.example.json
@@ -315,3 +321,85 @@ Dockerfile
 ```
 
 `python -m bot` is the process. `python -m bot.dry_run` is the mock.
+
+## Report a problem (all three bots)
+
+The ProfitBuddy, Affiliate and Base panels each have a **🛠️ Report a problem** button, and each bot has `/report`. It opens a short form: what isn't working, plus an optional SideShift email. The ProfitBuddy panel also shows the button under the nap note, and the assistant points people to it when its tools can't help.
+
+A report goes to:
+
+- ClickUp, as a task titled `[Discord report] <bot name>: ...` in **Inner Circle Academy Tech Request** (list `901414426097`, change with `CLICKUP_REPORT_LIST_ID`), when `CLICKUP_API_TOKEN` is set. The task has the bot name, the reporter's Discord name and id, the email they gave, a link to the channel, and what they wrote.
+- The staff channel `REPORT_CHANNEL_ID` (default `DISCORD_LOG_CHANNEL_ID`), as an embed with the ClickUp link.
+
+The creator sees "Thanks, your report is with the tech team". They never see the ClickUp link. If neither destination works, they are told to message their Creator Manager in #contact-your-manager. Each person can send 3 reports an hour. Each report writes an audit line with `action=report`.
+
+## Base Access Helper (BOT_MODE=base)
+
+**What it's for.** Base is the free entry-level course that normally comes after someone signs up for Base44, and the course pushes people into Base44 first. ICA wants every current UGC creator to get Base **without** being pushed into Base44, the same way Eric's developer already skips that step by hand for sales reps.
+
+**What a creator does.** In the Base channel they tap **Get my Base access** and type their SideShift email, use `/base email:...`, or just chat ("how do I get the Base course? me@x.com"). With `ANTHROPIC_API_KEY` set, Claude answers questions (Base vs Base44, cost) and calls one tool, `get_base_access`. Without the key, the bot only answers messages that contain an email or mention base/course/access/login.
+
+**Checks before anything happens** (`base_bot/handler.py`):
+
+| Situation | Result |
+| --- | --- |
+| Asking for a friend / someone else | Refused |
+| No email | Asks for their SideShift email |
+| Allowlist missing or broken | Refused, "setup is incomplete" (fails closed) |
+| Email not on the current-creator list (aliases applied) | Refused |
+| Several creators' emails | Asks for just their own |
+| Email already used from a **different** Discord account | Refused, pointed to Report a problem |
+| Request already queued (manual) | "Already in, the team is on it", no second ticket |
+| Already enrolled (manual) | "You already have access" |
+| Over 3 requests per 10 minutes | Asked to wait |
+
+It uses the same `CURRENT_CREATORS_PATH` allowlist as the ProfitBuddy bot. The email-to-Discord link is kept in `BASE_CLAIMS_PATH` (JSON). To let someone use a new Discord account, delete their row from that file.
+
+**How enrollment happens: `BASE_PROVIDER`.**
+
+- `ica_hub` (default when `ICA_HUB_API_KEY` is set; this is the real one). Eric's developer built an endpoint for UGC registration:
+
+  ```
+  POST https://backend.innercircleacd.com/api/v1/webhooks/signup-links
+  Authorization: Bearer $ICA_HUB_API_KEY
+  {"email": "creator@x.com"}
+  ```
+
+  A 201 response returns a personal invite link to the Base program (the Base44 step is skipped), when it expires, and whether ICA Hub emailed it. The bot replies "I've emailed your Base sign-up link" with the expiry date. The link itself appears only in replies that only the creator can see (the button and `/base`). It is never posted in a public thread, never sent to Claude, and never written to the audit log. In public chat the bot tells them to tap **Get my Base access** to see it. 409 (already a student) gets "log in at student.innercircleacd.com". 400 is invalid email. 401 means the key is wrong: creators get the friendly error, and the log says to check `ICA_HUB_API_KEY`. 5xx and 429 are retried.
+- `manual` (default when there's no ICA Hub key). Each request becomes a ClickUp task, "Enroll in Base, skip B44: email", in `BASE_MANUAL_LIST_ID` (default: the Tech Request list). The task tells the team to register the email in Base and skip the Base44 step the way it's done for sales reps. The creator is told the request is in and that they'll get a login email.
+- `webhook` (switch on once Eric's developer confirms how Base enrollment works). The bot POSTs to `BASE_ENROLL_WEBHOOK_URL`:
+
+  ```json
+  {"email": "creator@x.com", "name": "Jane Doe", "first_name": "Jane", "last_name": "Doe",
+   "skip_base44": true, "tags": ["ica-ugc-creator", "skip-b44"],
+   "source": "ica-ugc-discord", "discord_user_id": "123"}
+  ```
+
+  with `Authorization: Bearer $BASE_ENROLL_WEBHOOK_TOKEN` if set. Any 2xx means enrolled. HTTP 409, or a JSON `result`/`status` of `already_enrolled`, means they already had it. 5xx and 429 are retried. The receiver can be a GoHighLevel inbound-webhook workflow (create contact → add the skip-B44 tag → grant the Base offer), Zapier/Make, or an endpoint from Eric's developer. Nothing in the bot changes when you switch. Only the env changes.
+
+`BASE_COURSE_URL` (optional) is shown to creators as the login link after enrollment. Without it, they're told to watch their inbox.
+
+### Set it up (one more Railway service)
+
+Same pattern as the affiliate bot: one more service from this repo, with its own Discord application.
+
+1. In the Discord developer portal, create a **new** application named "Base Access Helper". Turn on **Message Content Intent**. Leave Public Bot off. Invite it to ICA Creators with scopes `bot` and `applications.commands` and the same permissions as the ProfitBuddy bot (it replies in threads and pins its panel).
+2. In ICA Creators, create `#base-course-access` under SUPPORT & ASSISTANCE and copy its channel ID.
+3. In Railway, add a service from this repo with these variables:
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `BOT_MODE` | yes | `base` |
+| `DISCORD_BOT_TOKEN` | yes | Token from the Base Access Helper application (`BASE_DISCORD_BOT_TOKEN` also works) |
+| `BASE_DISCORD_CHANNEL_ID` | yes | The `#base-course-access` channel id |
+| `CURRENT_CREATORS_PATH` | yes | Same allowlist JSON the ProfitBuddy bot reads |
+| `ICA_HUB_API_KEY` | yes, for automatic | Key from Eric's developer. Secret. Without it the bot falls back to `manual` |
+| `CLICKUP_API_TOKEN` | recommended | Reports land in ClickUp. Required for `manual` |
+| `DISCORD_GUILD_ID` | no | `1577755767942029432` so `/base` and `/report` show up immediately |
+| `DISCORD_LOG_CHANNEL_ID` / `REPORT_CHANNEL_ID` | no | Staff channel for audit lines and reports |
+| `ANTHROPIC_API_KEY` | no | Turns on plain-language chat. Without it, the button and `/base` still work |
+| `BASE_AUDIT_LOG_PATH`, `BASE_CLAIMS_PATH` | no | Put them on a persistent volume, e.g. `/data/base_audit.jsonl`, `/data/base_claims.json` |
+
+4. Add `CLICKUP_API_TOKEN` (and optionally `REPORT_CHANNEL_ID`) to the existing ProfitBuddy and Affiliate services too, so their report buttons reach ClickUp. Without it, reports only go to the staff channel.
+
+On startup it posts and pins its own welcome panel (Get my Base access + Report a problem), or updates the one already there. Audit lines go to `BASE_AUDIT_LOG_PATH` with `action=base_enroll` or `refused`, and to the staff channel prefixed `[base]`. Locally, `BOT_MODE=base python -m bot` and `python -m base_bot` do the same thing.

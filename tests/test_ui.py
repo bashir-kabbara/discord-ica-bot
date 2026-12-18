@@ -74,12 +74,14 @@ def test_access_buttons_are_persistent_and_named():
     assert view.timeout is None
     labels = [child.label for child in view.children]
     custom_ids = [child.custom_id for child in view.children]
-    assert labels == ["Fix my access", "Recreate account", "Remove account"]
-    assert custom_ids == ["pb:fix", "pb:recreate", "pb:remove"]
+    assert labels == ["Fix my access", "Recreate account", "Remove account", "Report a problem"]
+    assert custom_ids == ["pb:fix", "pb:recreate", "pb:remove", "pb:report"]
     assert view.children[0].style == discord.ButtonStyle.success
     assert view.children[0].emoji.name == "🔑"
     assert view.children[1].emoji.name == "🔄"
     assert view.children[2].emoji.name == "🗑️"
+    assert view.children[3].emoji.name == "🛠️"
+    assert view.children[3].row == 1
     assert view.is_persistent()
 
 

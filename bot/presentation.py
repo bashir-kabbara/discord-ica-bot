@@ -18,7 +18,8 @@ WELCOME_DESCRIPTION = (
     "• Want to start fresh with a new account\n"
     "• Need the account removed\n\n"
     "Just type your issue below, or tap a button 👇\n\n"
-    "Use the email on your SideShift account. I only change your own access."
+    "Use the email on your SideShift account. I only change your own access.\n\n"
+    "Still stuck, or the bot isn't working? Tap 🛠️ Report a problem and the tech team will take a look."
 )
 ASK_EMAIL = "What's the email on your SideShift account, and what isn't working? ✉️"
 
@@ -172,7 +173,8 @@ AFFILIATE_DESCRIPTION = (
     "1\ufe0f\u20e3  Tap **Get my affiliate link** below\n"
     "2\ufe0f\u20e3  Enter the email you use with SideShift\n"
     "3\ufe0f\u20e3  Get your private link, visible only to you \u2728\n\n"
-    "Prefer typing? Use `/affiliate-link`."
+    "Prefer typing? Use `/affiliate-link`.\n\n"
+    "Something not working? Tap \U0001f6e0\ufe0f **Report a problem**."
 )
 AFFILIATE_PRIVACY_NAME = "\U0001f512  Private by design"
 AFFILIATE_PRIVACY_TEXT = (

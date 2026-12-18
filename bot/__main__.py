@@ -2,11 +2,13 @@
 
 BOT_MODE=profitbuddy (the default) is the ProfitBuddy access helper.
 BOT_MODE=affiliate is a separate process: ICA Affiliate Link Helper only.
+BOT_MODE=base is a separate process: Base Access Helper (see base_bot/).
 """
 
 from __future__ import annotations
 
 import logging
+import os
 import sys
 
 from bot.affiliate import build_affiliate_service
@@ -19,6 +21,7 @@ from bot.discord_app import ProfitBuddyBot
 from bot.handler import Handler
 from bot.profitbuddy import ProfitBuddyClient
 from bot.ratelimit import RateLimiter
+from bot.report import build_report_service
 
 
 class _RedactFilter(logging.Filter):
@@ -60,11 +63,16 @@ def build_runtime(settings: Settings):
     if settings.bot_mode == BOT_MODE_AFFILIATE:
         affiliate = build_affiliate_service(settings, allowlist)
         affiliate.warn_if_unconfigured()
-        return AffiliateBot(settings, affiliate)
+        reports = build_report_service(
+            token=settings.clickup_api_token,
+            list_id=settings.clickup_report_list_id,
+        )
+        return AffiliateBot(settings, affiliate, reports=reports)
     client = ProfitBuddyClient(
         api_key=settings.profitbuddy_api_key,
         user_agent=settings.user_agent,
     )
+    audit = JsonlAuditLog(settings.audit_log_path, secrets=settings.secrets)
     handler = Handler(
         allowlist=allowlist,
         client=client,
@@ -72,7 +80,12 @@ def build_runtime(settings: Settings):
             max_actions=settings.rate_limit_max,
             window_seconds=settings.rate_limit_window_seconds,
         ),
-        audit=JsonlAuditLog(settings.audit_log_path, secrets=settings.secrets),
+        audit=audit,
+    )
+    reports = build_report_service(
+        token=settings.clickup_api_token,
+        list_id=settings.clickup_report_list_id,
+        audit=audit,
     )
     assistant = None
     if settings.anthropic_api_key:
@@ -82,11 +95,16 @@ def build_runtime(settings: Settings):
             handler=handler,
             secrets=settings.secrets,
         )
-    return ProfitBuddyBot(settings, handler, assistant=assistant)
+    return ProfitBuddyBot(settings, handler, assistant=assistant, reports=reports)
 
 
 def main() -> None:
     load_dotenv()
+    if (os.environ.get("BOT_MODE") or "").strip().lower() == "base":
+        from base_bot.__main__ import main as base_main
+
+        base_main()
+        return
     try:
         settings = load_settings()
     except ConfigError as exc:
