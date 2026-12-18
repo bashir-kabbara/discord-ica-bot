@@ -481,3 +481,39 @@ def test_assistant_never_sends_the_link_to_claude(tmp_path):
     assert result.private_link == INVITE and INVITE not in result.text
     asyncio.run(assistant.respond(user_id="1", text="thanks"))
     assert INVITE not in json.dumps(fake.messages.calls[1]["messages"])
+
+
+# ---- creator list fallback (CURRENT_CREATORS_JSON) ------------------------------
+
+LIST_JSON = json.dumps(
+    {"updated": "2026-12-18", "creators": [{"email": "creator.one@example.com", "name": "Creator One"}]}
+)
+
+
+def test_missing_file_uses_the_json_variable(tmp_path):
+    store = AllowlistStore(str(tmp_path / "missing.json"), fallback_json=LIST_JSON)
+    allowlist = store.load()
+    assert allowlist is not None and allowlist.resolve("Creator.One@example.com").name == "Creator One"
+
+
+def test_file_wins_over_the_variable(tmp_path):
+    path = tmp_path / "list.json"
+    path.write_text(json.dumps({"creators": [{"email": "creator.two@example.com", "name": "Two"}]}))
+    allowlist = AllowlistStore(str(path), fallback_json=LIST_JSON).load()
+    assert allowlist.resolve("creator.two@example.com") and not allowlist.resolve("creator.one@example.com")
+
+
+def test_broken_file_or_variable_still_fails_closed(tmp_path):
+    path = tmp_path / "list.json"
+    path.write_text("{not json")
+    assert AllowlistStore(str(path), fallback_json=LIST_JSON).load() is None
+    assert AllowlistStore(str(tmp_path / "missing.json"), fallback_json="{not json").load() is None
+    assert AllowlistStore(str(tmp_path / "missing.json"), fallback_json="  ").load() is None
+    assert AllowlistStore(str(tmp_path / "missing.json")).load() is None
+
+
+def test_base_handler_works_from_the_variable_alone(tmp_path):
+    handler, provider, _ = make(tmp_path)
+    handler.allowlist = AllowlistStore(str(tmp_path / "missing.json"), fallback_json=LIST_JSON)
+    out = handler.handle(discord_user_id="1", text="creator.one@example.com")
+    assert out.code == ENROLLED and provider.calls

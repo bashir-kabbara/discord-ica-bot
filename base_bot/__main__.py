@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 
 from bot.__main__ import _RedactFilter
@@ -45,7 +46,10 @@ def main() -> None:
     clickup = ClickUpClient(settings.clickup_api_token) if settings.clickup_api_token else None
     audit = JsonlAuditLog(settings.audit_log_path, secrets=settings.secrets)
     handler = BaseHandler(
-        allowlist=AllowlistStore(settings.current_creators_path),
+        allowlist=AllowlistStore(
+            settings.current_creators_path,
+            fallback_json=os.environ.get("CURRENT_CREATORS_JSON"),
+        ),
         claims=ClaimStore(settings.claims_path),
         provider=build_provider(settings, clickup),
         rate_limiter=RateLimiter(

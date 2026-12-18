@@ -392,7 +392,8 @@ Same pattern as the affiliate bot: one more service from this repo, with its own
 | `BOT_MODE` | yes | `base` |
 | `DISCORD_BOT_TOKEN` | yes | Token from the Base Access Helper application (`BASE_DISCORD_BOT_TOKEN` also works) |
 | `BASE_DISCORD_CHANNEL_ID` | yes | The `#base-course-access` channel id |
-| `CURRENT_CREATORS_PATH` | yes | Same allowlist JSON the ProfitBuddy bot reads |
+| `CURRENT_CREATORS_PATH` | yes | Same path the ProfitBuddy bot uses (`/tmp/current_creators.json`) |
+| `CURRENT_CREATORS_JSON` | yes | Set it to `${{discord-ica-bot.CURRENT_CREATORS_JSON}}`. The daily sync writes the list file only into the ProfitBuddy service, so when the file is missing the Base bot reads the list from this variable. A file that exists but is broken is still refused |
 | `ICA_HUB_API_KEY` | yes, for automatic | Key from Eric's developer. Secret. Without it the bot falls back to `manual` |
 | `CLICKUP_API_TOKEN` | recommended | Reports land in ClickUp. Required for `manual` |
 | `DISCORD_GUILD_ID` | no | `1577755767942029432` so `/base` and `/report` show up immediately |
