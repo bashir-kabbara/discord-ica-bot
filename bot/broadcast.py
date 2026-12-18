@@ -111,6 +111,7 @@ class DeliveryFailure:
 class FilePayload:
     filename: str
     data: bytes
+    content_type: str = ""
 
 
 def is_allowed_poster(author_id: str, poster_ids, *, is_bot: bool) -> bool:
@@ -404,12 +405,53 @@ def _brand(embed: discord.Embed, avatar_url: str | None) -> discord.Embed:
     return embed
 
 
+_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+PREVIEW_LIST_INTENT = (
+    "I couldn't read the member list, so I can't say how many people would receive this. "
+    "Enable the Server Members intent for this bot in the Discord developer portal."
+)
+PREVIEW_LIST_INCOMPLETE = (
+    "I couldn't read the full member list, so I can't say how many people would receive this."
+)
+
+
+def is_image_payload(payload: FilePayload) -> bool:
+    content_type = (payload.content_type or "").split(";", 1)[0].strip().lower()
+    if content_type.startswith("image/"):
+        return True
+    return os.path.splitext(payload.filename)[1].lower() in _IMAGE_EXTENSIONS
+
+
+def attachment_url(filename: str) -> str:
+    return f"attachment://{filename}"
+
+
+def audience_sentence(count: int) -> str:
+    noun = "creator" if count == 1 else "creators"
+    return f"Will be sent to {count} {noun}."
+
+
+def preview_list_message(exc: MemberListUnavailable) -> str:
+    if "Server Members intent" in exc.user_message:
+        return PREVIEW_LIST_INTENT
+    return PREVIEW_LIST_INCOMPLETE
+
+
 def recipient_line(recipient: Recipient) -> str:
-    if recipient.username and recipient.username not in {recipient.user_id, recipient.display_name}:
-        return f"{recipient.display_name} (@{recipient.username}) \u2014 {recipient.user_id}"
-    if recipient.display_name and recipient.display_name != recipient.user_id:
-        return f"{recipient.display_name} \u2014 {recipient.user_id}"
-    return recipient.user_id
+    """Display name and @username. Numeric Discord ids stay off the preview."""
+    username = (recipient.username or "").strip()
+    display = (recipient.display_name or "").strip()
+    if username == recipient.user_id:
+        username = ""
+    if display == recipient.user_id:
+        display = ""
+    if display and username:
+        return f"{display} (@{username})"
+    if username:
+        return f"@{username}"
+    if display:
+        return display
+    return "Unknown user"
 
 
 def failure_line(failure: DeliveryFailure) -> str:
@@ -420,65 +462,177 @@ def failure_line(failure: DeliveryFailure) -> str:
     return f"{who}: {failure.reason}"
 
 
-def compose_preview_embed(
+def _preview_chunks(header: str, lines: list[str], limit: int) -> list[str]:
+    limit = max(1, limit)
+    header = clip_text(header, limit)
+    if not lines:
+        return [header]
+    room = limit - len(header) - 2
+    first: list[str] = []
+    rest: list[str] = []
+    used = 0
+    for line in lines:
+        bullet = clip_text(f"\u2022 {line}", limit)
+        extra = len(bullet) if not first else len(bullet) + 1
+        if room > 0 and used + extra <= room:
+            first.append(bullet)
+            used += extra
+        else:
+            rest.append(bullet)
+    chunks = [header if not first else f"{header}\n\n" + "\n".join(first)]
+    current: list[str] = []
+    current_len = 0
+    for bullet in rest:
+        extra = len(bullet) if not current else len(bullet) + 1
+        if current and current_len + extra > limit:
+            chunks.append("\n".join(current))
+            current = [bullet]
+            current_len = len(bullet)
+        else:
+            current.append(bullet)
+            current_len += extra
+    if current:
+        chunks.append("\n".join(current))
+    return chunks
+
+
+def compose_preview_embeds(
     *,
     test_mode: bool,
-    recipients: tuple[Recipient, ...] | list[Recipient],
+    recipients,
+    expanded: bool = False,
+    list_error: str | None = None,
     avatar_url: str | None = None,
-) -> discord.Embed:
-    if test_mode:
-        lines = [recipient_line(recipient) for recipient in recipients] or ["(no recipients configured)"]
-        body = "\n".join(f"\u2022 {line}" for line in lines)
-        description = (
-            "**TEST MODE**\n"
-            "Nothing is delivered until you press **Send**. Cancel discards this preview.\n\n"
-            "Only these people will receive it:\n"
-            f"{body}"
-        )
-        color = BROADCAST_AMBER
+    description_limit: int = 4096,
+) -> list[discord.Embed]:
+    """Count by default. Names appear only when the poster expands the list."""
+    people = tuple(recipients)
+    if list_error:
+        count_line = list_error
+        lines: list[str] = []
     else:
-        description = (
-            "Nothing is delivered until you press **Send**. Cancel discards this preview.\n\n"
-            "Send delivers it to every human member of this server except bots "
-            "and members with a managing role."
-        )
-        color = BROADCAST_GOLD
-    embed = discord.Embed(
-        title="Broadcast preview",
-        description=clip_text(description, 4096),
-        color=color,
+        count_line = audience_sentence(len(people))
+        lines = [recipient_line(recipient) for recipient in people] if expanded else []
+    header = (
+        "Nothing is delivered until you press **Send**. Cancel discards this preview.\n\n"
+        f"{count_line}"
     )
-    return _brand(embed, avatar_url)
+    if test_mode:
+        header = f"**TEST MODE**\n{header}"
+    color = BROADCAST_AMBER if test_mode else BROADCAST_GOLD
+    embeds = []
+    for index, description in enumerate(_preview_chunks(header, lines, description_limit)):
+        embed = discord.Embed(
+            title="Broadcast preview" if index == 0 else "Recipients",
+            description=description,
+            color=color,
+        )
+        if index == 0:
+            _brand(embed, avatar_url)
+        embeds.append(embed)
+    return embeds
 
 
-def compose_broadcast_embed(
+def compose_broadcast_embeds(
     *,
     text: str,
     jump_url: str,
-    attachment_lines: list[str] | None = None,
+    payloads: list[FilePayload] | None = None,
+    problems: list[str] | None = None,
     avatar_url: str | None = None,
-) -> discord.Embed:
-    body = (text or "").strip()
-    if not body:
-        body = "A new content breakdown was posted."
-    embed = discord.Embed(
-        title="Content breakdown",
-        description=clip_text(body, 4096),
-        color=BROADCAST_GOLD,
-        url=jump_url,
-    )
-    embed.add_field(
-        name="Original post",
-        value=clip_text(f"[Open the original post]({jump_url})", 1024),
-        inline=False,
-    )
-    if attachment_lines:
-        embed.add_field(
-            name="Attachments",
-            value=clip_text("\n".join(attachment_lines), 1024),
-            inline=False,
+    include_body: bool = True,
+) -> list[discord.Embed]:
+    """Content embed plus one extra embed per additional image.
+
+    Successful files are attached, not listed. A filename is mentioned only when
+    that file could not be copied or was too large.
+    """
+    payloads = list(payloads or [])
+    problems = [problem for problem in (problems or []) if problem]
+    images = [payload for payload in payloads if is_image_payload(payload)]
+    embeds: list[discord.Embed] = []
+    if include_body:
+        body = (text or "").strip() or "A new content breakdown was posted."
+        embed = discord.Embed(
+            title="Content breakdown",
+            description=clip_text(body, 4096),
+            color=BROADCAST_GOLD,
+            url=jump_url or None,
         )
-    return _brand(embed, avatar_url)
+        if jump_url:
+            embed.add_field(
+                name="Original post",
+                value=clip_text(f"[Open the original post]({jump_url})", 1024),
+                inline=False,
+            )
+        if problems:
+            embed.add_field(
+                name="Attachments",
+                value=clip_text("\n".join(problems), 1024),
+                inline=False,
+            )
+        if images:
+            embed.set_image(url=attachment_url(images[0].filename))
+        embeds.append(_brand(embed, avatar_url))
+        extra_images = images[1:]
+    else:
+        extra_images = images
+    for image in extra_images:
+        extra = discord.Embed(color=BROADCAST_GOLD)
+        extra.set_image(url=attachment_url(image.filename))
+        embeds.append(extra)
+    return embeds
+
+
+def fit_embeds(preview_embeds, content_embeds, limit: int = 10) -> list[discord.Embed]:
+    preview_embeds = list(preview_embeds)
+    content_embeds = list(content_embeds)
+    if not preview_embeds:
+        return content_embeds[:limit]
+    if not content_embeds:
+        return preview_embeds[:limit]
+    chosen = [preview_embeds[0], content_embeds[0]]
+    for embed in preview_embeds[1:] + content_embeds[1:]:
+        if len(chosen) >= limit:
+            break
+        chosen.append(embed)
+    return chosen[:limit]
+
+
+@dataclass(frozen=True)
+class OutboundBatch:
+    embeds: tuple
+    payloads: tuple[FilePayload, ...]
+
+
+def plan_outbound_messages(
+    *,
+    prefix_embeds,
+    text: str,
+    jump_url: str,
+    payloads,
+    problems=None,
+    avatar_url: str | None = None,
+) -> list[OutboundBatch]:
+    """Split files into Discord's 10-per-message limit. Image URLs stay with their files."""
+    notes = list(problems or [])
+    groups = file_batches(list(payloads))
+    batches: list[OutboundBatch] = []
+    for index, group in enumerate(groups):
+        content = compose_broadcast_embeds(
+            text=text,
+            jump_url=jump_url,
+            payloads=list(group),
+            problems=notes if index == 0 else [],
+            avatar_url=avatar_url,
+            include_body=index == 0,
+        )
+        if index == 0:
+            embeds = fit_embeds(prefix_embeds, content)
+        else:
+            embeds = content[:10]
+        batches.append(OutboundBatch(tuple(embeds), tuple(group)))
+    return batches
 
 
 def compose_report_embed(
@@ -617,11 +771,31 @@ def member_record(member, *, bot_user_id: str | None = None) -> MemberRecord:
     )
 
 
+def _unique_filename(filename: str, used: set[str]) -> str:
+    if filename not in used:
+        used.add(filename)
+        return filename
+    stem, ext = os.path.splitext(filename)
+    number = 2
+    while True:
+        candidate = f"{stem}-{number}{ext}"
+        if candidate not in used:
+            used.add(candidate)
+            return candidate
+        number += 1
+
+
 async def read_attachments(attachments) -> tuple[list[FilePayload], list[str]]:
+    """Return file bytes and notes for files that could not be copied.
+
+    A file that was copied is not mentioned by name. The bytes are re-uploaded.
+    """
     payloads: list[FilePayload] = []
     lines: list[str] = []
+    used: set[str] = set()
     for index, attachment in enumerate(attachments or (), start=1):
-        filename = safe_filename(str(getattr(attachment, "filename", "") or ""), index)
+        filename = _unique_filename(safe_filename(str(getattr(attachment, "filename", "") or ""), index), used)
+        content_type = str(getattr(attachment, "content_type", "") or "")
         size = getattr(attachment, "size", None)
         try:
             size_value = int(size) if size is not None else 0
@@ -645,8 +819,7 @@ async def read_attachments(attachments) -> tuple[list[FilePayload], list[str]]:
         if len(data) > MAX_ATTACHMENT_BYTES:
             lines.append(f"{filename} was too large to re-upload")
             continue
-        payloads.append(FilePayload(filename, data))
-        lines.append(filename)
+        payloads.append(FilePayload(filename, data, content_type))
     return payloads, lines
 
 

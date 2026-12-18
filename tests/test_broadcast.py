@@ -21,8 +21,10 @@ from bot.broadcast import (
     Recipient,
     RecipientPlan,
     allowed_to_dm,
-    compose_broadcast_embed,
-    compose_preview_embed,
+    audience_sentence,
+    compose_broadcast_embeds,
+    compose_preview_embeds,
+    plan_outbound_messages,
     compose_report_embed,
     deliver_private_preview,
     enforce_test_recipients,
@@ -85,6 +87,7 @@ def _settings(tmp_path, **overrides):
 class Response:
     def __init__(self):
         self.messages = []
+        self.edits = []
         self.deferred = None
         self._done = False
 
@@ -98,6 +101,10 @@ class Response:
     async def defer(self, **kwargs):
         self._done = True
         self.deferred = kwargs
+
+    async def edit_message(self, **kwargs):
+        self._done = True
+        self.edits.append(kwargs)
 
 
 class Followup:
@@ -133,10 +140,11 @@ class Author:
 
 
 class Attachment:
-    def __init__(self, filename, data, size=None):
+    def __init__(self, filename, data, size=None, content_type=""):
         self.filename = filename
         self.size = len(data) if size is None else size
         self.data = data
+        self.content_type = content_type
 
     async def read(self):
         return self.data
@@ -332,27 +340,56 @@ def test_test_mode_never_adds_guild_members_and_live_mode_skips_managing_roles()
 
 def test_content_embed_keeps_links_attachments_and_the_jump_url():
     jump = message_jump_url(GUILD, CHANNEL, 999)
-    embed = compose_broadcast_embed(
+    image = FilePayload("image.png", b"png-bytes", "image/png")
+    video = FilePayload("walkthrough.mp4", b"mp4", "video/mp4")
+    photo = FilePayload("photo.jpg", b"jpg", "image/jpeg")
+    embeds = compose_broadcast_embeds(
         text=LOOM,
         jump_url=jump,
-        attachment_lines=["walkthrough.mp4", "notes.png"],
+        payloads=[image, video, photo],
+        problems=["raw.mov was too large to re-upload"],
     )
+    embed = embeds[0]
     assert "https://www.loom.com/share/abc123" in embed.description
     assert jump in embed.fields[0].value
     assert embed.url == jump
-    assert "walkthrough.mp4" in embed.fields[1].value
+    assert embed.image.url == "attachment://image.png"
+    assert embeds[1].image.url == "attachment://photo.jpg"
+    notes = "\n".join(field.value for field in embed.fields)
+    assert "raw.mov was too large to re-upload" in notes
+    assert "image.png" not in notes
+    assert "walkthrough.mp4" not in notes
+    assert "photo.jpg" not in notes
     assert embed.author.name == BROADCAST_AUTHOR
     assert embed.footer.text == BROADCAST_FOOTER
     assert embed.color.value == BROADCAST_GOLD
-    preview = compose_preview_embed(
+    hidden = compose_preview_embeds(
         test_mode=True,
         recipients=(Recipient(POSTER, "Bachir", "scalingpartner_86538"),),
-    )
-    assert "TEST MODE" in preview.description
-    assert POSTER in preview.description
-    assert "Bachir" in preview.description
-    live_preview = compose_preview_embed(test_mode=False, recipients=())
+        expanded=False,
+    )[0]
+    assert "TEST MODE" in hidden.description
+    assert "Will be sent to 1 creator." in hidden.description
+    assert POSTER not in hidden.description
+    assert "Bachir" not in hidden.description
+    shown = compose_preview_embeds(
+        test_mode=True,
+        recipients=(Recipient(POSTER, "Bachir", "scalingpartner_86538"),),
+        expanded=True,
+    )[0]
+    assert "Bachir (@scalingpartner_86538)" in shown.description
+    assert POSTER not in shown.description
+    live_preview = compose_preview_embeds(test_mode=False, recipients=(), expanded=False)[0]
     assert "TEST MODE" not in live_preview.description
+    assert live_preview.description.count("Will be sent to 0 creators.") == 1
+    crowd = tuple(Recipient(str(9000 + index), f"Creator {index}", f"user{index}") for index in range(5))
+    pages = compose_preview_embeds(test_mode=False, recipients=crowd, expanded=True, description_limit=180)
+    assert len(pages) > 1
+    listed = "\n".join(page.description or "" for page in pages)
+    assert "Will be sent to 5 creators." in pages[0].description
+    assert "Creator 0 (@user0)" in listed
+    assert "9000" not in listed
+    assert audience_sentence(87) == "Will be sent to 87 creators."
     report = compose_report_embed(
         test_mode=True,
         delivered=1,
@@ -426,7 +463,37 @@ def test_attachment_bytes_are_rebuilt_per_send_and_paths_are_stripped():
 
     payloads, lines = asyncio.run(read_attachments([Good(), Broken(), Huge()]))
     assert payloads == [FilePayload("clip.mp4", b"mp4")]
-    assert lines == ["clip.mp4", "notes.txt could not be copied", "raw.mov was too large to re-upload"]
+    assert lines == ["notes.txt could not be copied", "raw.mov was too large to re-upload"]
+    assert "clip.mp4" not in "\n".join(lines)
+
+    class Image:
+        filename = "image.png"
+        size = 4
+        content_type = "image/png"
+
+        async def read(self):
+            return b"png1"
+
+    class SameName:
+        filename = "image.png"
+        size = 4
+        content_type = "image/png"
+
+        async def read(self):
+            return b"png2"
+
+    images, image_notes = asyncio.run(read_attachments([Image(), SameName()]))
+    assert [item.filename for item in images] == ["image.png", "image-2.png"]
+    assert image_notes == []
+    packed = plan_outbound_messages(
+        prefix_embeds=[],
+        text="hello",
+        jump_url="https://discord.com/channels/1/2/3",
+        payloads=[FilePayload(f"file-{index}.txt", b"x") for index in range(11)],
+    )
+    assert len(packed) == 2
+    assert len(packed[0].payloads) == 10
+    assert len(packed[1].payloads) == 1
 
 
 def test_private_reply_is_used_only_when_it_is_actually_private():
@@ -504,13 +571,17 @@ def test_only_an_allowed_human_in_the_source_channel_gets_a_preview(tmp_path):
     preview, content = poster.sent[0]["embeds"]
     view = poster.sent[0]["view"]
     assert "TEST MODE" in preview.description
-    assert POSTER in preview.description
+    assert "Will be sent to 1 creator." in preview.description
+    assert POSTER not in preview.description
     assert "https://www.loom.com/share/abc123" in content.description
     jump = message_jump_url(GUILD, CHANNEL, 999)
     assert jump in content.fields[0].value
-    assert "clip.mp4" in content.fields[1].value
-    assert [child.item.label for child in view.children] == ["Send", "Cancel"]
-    assert [child.custom_id for child in view.children] == ["bc:send:999", "bc:cancel:999"]
+    assert all(field.name != "Attachments" for field in content.fields)
+    assert poster.sent[0]["files"][0].filename == "clip.mp4"
+    poster.sent[0]["files"][0].fp.seek(0)
+    assert poster.sent[0]["files"][0].fp.read() == b"mp4"
+    assert [child.item.label for child in view.children] == ["Send", "Cancel", "Show recipients"]
+    assert [child.custom_id for child in view.children] == ["bc:send:999", "bc:cancel:999", "bc:people:999"]
     assert message.replies == []
     assert BroadcastPreviewView("999").timeout is None
 
@@ -580,8 +651,8 @@ def test_double_send_delivers_once(tmp_path):
 
     first, second = asyncio.run(run())
     assert len(calls) == 1
-    assert "https://www.loom.com/share/abc123" in calls[0]["embed"].description
-    assert message_jump_url(GUILD, CHANNEL, 50) in calls[0]["embed"].fields[0].value
+    assert "https://www.loom.com/share/abc123" in calls[0]["embeds"][0].description
+    assert message_jump_url(GUILD, CHANNEL, 50) in calls[0]["embeds"][0].fields[0].value
     assert "already" in _texts(second).lower()
     assert bot.pending.get("50")["status"] == "sent"
     assert "TEST MODE" in _texts(first)
@@ -613,12 +684,13 @@ def test_send_reuploads_attachments_and_links_back(tmp_path):
 
     interaction = asyncio.run(run())
     assert len(sent) == 1
-    embed = sent[0]["embed"]
+    embed = sent[0]["embeds"][0]
     jump = message_jump_url(GUILD, CHANNEL, 77)
     assert "https://www.loom.com/share/abc123" in embed.description
     assert jump in embed.fields[0].value
     assert embed.url == jump
-    assert "walkthrough.mp4" in embed.fields[1].value
+    assert all(field.name != "Attachments" for field in embed.fields)
+    assert sent[0]["files"][0].filename == "walkthrough.mp4"
     sent[0]["files"][0].fp.seek(0)
     assert sent[0]["files"][0].fp.read() == b"video-bytes"
     assert "TEST MODE" not in embed.description
@@ -653,8 +725,10 @@ def test_test_mode_does_not_read_members_or_dm_anyone_else(tmp_path):
         await bot.on_message(SourceMessage(Author(POSTER), message_id=8))
         await bot._dm_all(
             (Recipient("999", "Stranger", "stranger"), Recipient("42", "Casey", "casey")),
-            compose_broadcast_embed(text="x", jump_url="https://discord.com/channels/1/2/3"),
             [],
+            text="x",
+            jump_url="https://discord.com/channels/1/2/3",
+            problems=[],
         )
         interaction = Interaction(POSTER)
         await bot.confirm_broadcast(interaction, 8)
@@ -663,7 +737,9 @@ def test_test_mode_does_not_read_members_or_dm_anyone_else(tmp_path):
     interaction = asyncio.run(run())
     assert fetched == ["42", "42"]
     assert "TEST MODE" in _texts(interaction)
-    assert "42" in bot._sources["8"].author.sent[0]["embeds"][0].description
+    preview = bot._sources["8"].author.sent[0]["embeds"][0].description
+    assert "Will be sent to 1 creator." in preview
+    assert "42" not in preview
 
 
 def test_live_mode_excludes_managers_bots_and_bot_roles(tmp_path):
@@ -699,7 +775,9 @@ def test_live_mode_excludes_managers_bots_and_bot_roles(tmp_path):
 
     asyncio.run(run())
     assert fetched == [POSTER, "6"]
-    assert "TEST MODE" not in bot._sources["15"].author.sent[0]["embeds"][0].description
+    preview = bot._sources["15"].author.sent[0]["embeds"][0].description
+    assert "TEST MODE" not in preview
+    assert "Will be sent to 2 creators." in preview
     record = _records(bot.log.path)[-1]
     assert record["mode"] == "live"
     assert record["delivered"] == 2
@@ -738,6 +816,10 @@ def test_member_list_failure_sends_nothing_and_can_be_retried(tmp_path):
         return first
 
     first = asyncio.run(run())
+    preview = bot._sources["4"].author.sent[0]["embeds"][0].description
+    assert "can't say how many" in preview.lower()
+    assert "Will be sent to" not in preview
+    assert "server members" in preview.lower()
     assert "server members" in _texts(first).lower()
     assert "nothing was sent" in _texts(first).lower()
     assert fetched == [POSTER, "6"]
@@ -953,6 +1035,91 @@ def test_a_logged_message_is_not_previewed_again(tmp_path):
     assert poster.sent == []
 
 
+def _image_url(embed):
+    image = getattr(embed, "image", None)
+    if image is None:
+        return None
+    return getattr(image, "url", None) or None
+
+
+def test_preview_and_delivery_show_images_inline_and_attach_files(tmp_path):
+    bot = _bot(tmp_path, broadcast_test_recipient_ids=("42",))
+    image = Attachment("image.png", b"\x89PNG-bytes", content_type="image/png")
+    video = Attachment("walkthrough.mp4", b"video-bytes", content_type="video/mp4")
+    poster = Author(POSTER)
+    message = SourceMessage(poster, attachments=[image, video], message_id=33)
+    delivered = []
+
+    async def fetch_user(user_id):
+        assert str(user_id) == "42"
+
+        async def send(user, **kwargs):
+            delivered.append(kwargs)
+            return SimpleNamespace(id=1)
+
+        return DmUser(42, "Casey", "casey", send=send)
+
+    bot.fetch_user = fetch_user
+
+    async def run():
+        await bot.on_message(message)
+        await bot.confirm_broadcast(Interaction(POSTER), 33)
+
+    asyncio.run(run())
+    preview_files = poster.sent[0]["files"]
+    assert [item.filename for item in preview_files] == ["image.png", "walkthrough.mp4"]
+    preview_files[0].fp.seek(0)
+    assert preview_files[0].fp.read() == b"\x89PNG-bytes"
+    content = poster.sent[0]["embeds"][1]
+    assert _image_url(content) == "attachment://image.png"
+    notes = "\n".join(field.value for field in content.fields)
+    assert "image.png" not in notes
+    assert "walkthrough.mp4" not in notes
+    assert _image_url(delivered[0]["embeds"][0]) == "attachment://image.png"
+    assert [item.filename for item in delivered[0]["files"]] == ["image.png", "walkthrough.mp4"]
+    delivered[0]["files"][1].fp.seek(0)
+    assert delivered[0]["files"][1].fp.read() == b"video-bytes"
+
+
+def test_show_recipients_toggles_names_without_ids_and_only_for_the_poster(tmp_path):
+    bot = _bot(tmp_path)
+    poster = Author(POSTER, name="Bachir", username="scalingpartner_86538")
+    image = Attachment("image.png", b"png", content_type="image/png")
+    message = SourceMessage(poster, attachments=[image], message_id=44)
+
+    async def run():
+        await bot.on_message(message)
+        stranger = Interaction(LUKE)
+        await bot.toggle_recipients(stranger, message.id)
+        show = Interaction(POSTER)
+        await bot.toggle_recipients(show, message.id)
+        hide = Interaction(POSTER)
+        await bot.toggle_recipients(hide, message.id)
+        return stranger, show, hide
+
+    stranger, show, hide = asyncio.run(run())
+    collapsed = poster.sent[0]["embeds"][0].description
+    assert "TEST MODE" in collapsed
+    assert "Will be sent to 1 creator." in collapsed
+    assert "Bachir" not in collapsed
+    assert POSTER not in collapsed
+    assert stranger.response.edits == []
+    assert "Only the person who posted this" in _texts(stranger)
+    shown = show.response.edits[0]
+    shown_text = "\n".join(embed.description or "" for embed in shown["embeds"])
+    assert "Bachir (@scalingpartner_86538)" in shown_text
+    assert POSTER not in shown_text
+    assert [child.item.label for child in shown["view"].children] == ["Send", "Cancel", "Hide recipients"]
+    assert _image_url(shown["embeds"][1]) == "attachment://image.png"
+    assert "attachments" not in shown
+    hidden = hide.response.edits[0]
+    hidden_text = hidden["embeds"][0].description
+    assert "Bachir" not in hidden_text
+    assert "Will be sent to 1 creator." in hidden_text
+    assert [child.item.label for child in hidden["view"].children][2] == "Show recipients"
+    assert bot.pending.get("44")["show_recipients"] is False
+
+
 def test_broadcast_runtime_is_isolated_and_requests_the_member_intent(tmp_path, monkeypatch):
     def boom(*args, **kwargs):
         raise AssertionError("profitbuddy, affiliate, or the allowlist was constructed")
@@ -1011,3 +1178,4 @@ def test_broadcast_runtime_is_isolated_and_requests_the_member_intent(tmp_path, 
     patterns = [pattern.pattern for pattern in bot._connection._view_store._dynamic_items]
     assert any("bc:send" in pattern for pattern in patterns)
     assert any("bc:cancel" in pattern for pattern in patterns)
+    assert any("bc:people" in pattern for pattern in patterns)

@@ -120,7 +120,17 @@ class PendingBroadcasts:
                 "created_at": utc_now(),
                 "preview_message_id": None,
                 "preview_channel_id": None,
+                "show_recipients": False,
             }
+            self._flush_locked()
+            return True
+
+    def set_show_recipients(self, message_id: str, visible: bool) -> bool:
+        with self._lock:
+            item = self._items.get(str(message_id))
+            if item is None or item.get("status") != "pending":
+                return False
+            item["show_recipients"] = bool(visible)
             self._flush_locked()
             return True
 

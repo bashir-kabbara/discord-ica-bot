@@ -23,19 +23,18 @@ from bot.broadcast import (
     SOURCE_UNAVAILABLE,
     DeliveryFailure,
     MemberListUnavailable,
+    OutboundBatch,
     PreviewDeliveryError,
     Recipient,
     SourceMissing,
     SourceUnavailable,
     allowed_to_dm,
     build_log_record,
-    compose_broadcast_embed,
-    compose_preview_embed,
+    compose_preview_embeds,
     compose_report_embed,
     deliver_private_preview,
     enforce_test_recipients,
     failure_reason,
-    file_batches,
     files_from_payloads,
     format_log_line,
     member_list_is_complete,
@@ -43,9 +42,10 @@ from bot.broadcast import (
     message_jump_url,
     mode_name,
     notice_embed,
+    plan_outbound_messages,
     plan_recipients,
+    preview_list_message,
     read_attachments,
-    safe_filename,
     send_with_retries,
     should_preview,
 )
@@ -54,6 +54,27 @@ from bot.config import BOT_MODE_BROADCAST, Settings
 from bot.presentation import avatar_url_from
 
 logger = logging.getLogger(__name__)
+
+
+class PreviewContext:
+    def __init__(
+        self,
+        *,
+        text: str,
+        jump_url: str,
+        payloads,
+        problems,
+        recipients,
+        list_error: str | None,
+        test_mode: bool,
+    ):
+        self.text = text
+        self.jump_url = jump_url
+        self.payloads = list(payloads)
+        self.problems = list(problems)
+        self.recipients = tuple(recipients)
+        self.list_error = list_error
+        self.test_mode = test_mode
 
 # View Channel, Send Messages, Embed Links, Attach Files, Read Message History.
 BROADCAST_BOT_PERMISSIONS = 117760
@@ -123,13 +144,39 @@ class BroadcastCancelButton(
             await cancel(interaction, self.message_id)
 
 
-class BroadcastPreviewView(discord.ui.View):
-    """Send and Cancel. custom_ids include the source message id so a restart can route them."""
+class BroadcastPeopleButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"bc:people:(?P<message_id>[0-9]+)",
+):
+    def __init__(self, message_id: str, *, expanded: bool = False):
+        super().__init__(
+            discord.ui.Button(
+                label="Hide recipients" if expanded else "Show recipients",
+                style=discord.ButtonStyle.primary,
+                custom_id=f"bc:people:{message_id}",
+            )
+        )
+        self.message_id = str(message_id)
 
-    def __init__(self, message_id: str):
+    @classmethod
+    async def from_custom_id(cls, interaction: discord.Interaction, item: discord.ui.Button, match):
+        return cls(match["message_id"])
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        toggle = getattr(interaction.client, "toggle_recipients", None)
+        if toggle is not None:
+            await toggle(interaction, self.message_id)
+
+
+class BroadcastPreviewView(discord.ui.View):
+    """Send, Cancel, and the recipient list toggle. custom_ids survive a restart."""
+
+    def __init__(self, message_id: str, *, expanded: bool = False, include_people: bool = True):
         super().__init__(timeout=None)
         self.add_item(BroadcastSendButton(str(message_id)))
         self.add_item(BroadcastCancelButton(str(message_id)))
+        if include_people:
+            self.add_item(BroadcastPeopleButton(str(message_id), expanded=expanded))
 
 
 class BroadcastBot(discord.Client):
@@ -142,6 +189,7 @@ class BroadcastBot(discord.Client):
         self.log = log or BroadcastLog(settings.broadcast_log_path, secrets=settings.secrets)
         self.pending = pending or PendingBroadcasts(settings.broadcast_pending_path)
         self._sources: dict[str, discord.Message] = {}
+        self._contexts: dict[str, PreviewContext] = {}
         self._recovered = self.pending.recover_on_startup()
         for item in self._recovered:
             try:
@@ -150,7 +198,7 @@ class BroadcastBot(discord.Client):
                 logger.exception("could not record an interrupted broadcast")
 
     async def setup_hook(self) -> None:
-        self.add_dynamic_items(BroadcastSendButton, BroadcastCancelButton)
+        self.add_dynamic_items(BroadcastSendButton, BroadcastCancelButton, BroadcastPeopleButton)
 
     async def on_ready(self) -> None:
         user = self.user
@@ -186,30 +234,12 @@ class BroadcastBot(discord.Client):
             return
         self._sources[message_id] = message
         jump = message_jump_url(guild_id, message.channel.id, message.id)
-        filenames = [
-            safe_filename(str(getattr(attachment, "filename", "") or ""), index)
-            for index, attachment in enumerate(getattr(message, "attachments", ()) or (), start=1)
-        ]
-        avatar = avatar_url_from(self)
-        preview = compose_preview_embed(
-            test_mode=self.settings.broadcast_test_mode,
-            recipients=self._named(self._preview_recipients()),
-            avatar_url=avatar,
-        )
-        content = compose_broadcast_embed(
-            text=str(getattr(message, "content", "") or ""),
-            jump_url=jump,
-            attachment_lines=filenames,
-            avatar_url=avatar,
-        )
-        view = BroadcastPreviewView(message_id)
+        context = await self._build_context(message, jump)
+        self._contexts[message_id] = context
+        batches = self._batches_for(context, expanded=False)
+        view = self._preview_view(message_id, context, expanded=False)
         try:
-            sent = await deliver_private_preview(
-                message,
-                embeds=[preview, content],
-                view=view,
-                allowed_mentions=NO_MENTIONS,
-            )
+            sent = await self._deliver_batches(message, batches, view)
         except PreviewDeliveryError:
             self.pending.mark(message_id, "cancelled")
             record = self._record(
@@ -342,25 +372,12 @@ class BroadcastBot(discord.Client):
             is_dm=getattr(message, "guild", None) is None,
         )
 
-    def _preview_recipients(self) -> tuple[Recipient, ...]:
-        if not self.settings.broadcast_test_mode:
-            return ()
-        plan = plan_recipients(
-            test_mode=True,
-            test_recipient_ids=self.settings.broadcast_test_recipient_ids,
-            members=None,
-            excluded_role_ids=self.settings.broadcast_excluded_role_ids,
-        )
-        return enforce_test_recipients(
-            plan,
-            test_mode=True,
-            test_recipient_ids=self.settings.broadcast_test_recipient_ids,
-        ).recipients
-
-    def _named(self, recipients: tuple[Recipient, ...]) -> tuple[Recipient, ...]:
+    def _named(self, recipients: tuple[Recipient, ...], hint=None) -> tuple[Recipient, ...]:
         named: list[Recipient] = []
         for recipient in recipients:
             user = self._cached_user(recipient.user_id)
+            if user is None and hint is not None and str(getattr(hint, "id", "")) == str(recipient.user_id):
+                user = hint
             if user is None:
                 named.append(recipient)
                 continue
@@ -408,11 +425,15 @@ class BroadcastBot(discord.Client):
             await self._post_log(record)
             return
 
-        try:
-            payloads, attachment_lines = await read_attachments(getattr(source, "attachments", ()) or ())
-        except Exception:
-            logger.exception("could not read broadcast attachments")
-            payloads, attachment_lines = [], ["attachments could not be copied"]
+        context = self._contexts.get(message_id)
+        if context is not None:
+            payloads, problems = context.payloads, context.problems
+        else:
+            try:
+                payloads, problems = await read_attachments(getattr(source, "attachments", ()) or ())
+            except Exception:
+                logger.exception("could not read broadcast attachments")
+                payloads, problems = [], ["attachments could not be copied"]
 
         try:
             recipients = await self._resolve_recipients()
@@ -433,14 +454,15 @@ class BroadcastBot(discord.Client):
             return
 
         jump = message_jump_url(item.get("guild_id"), item.get("channel_id"), message_id)
-        embed = compose_broadcast_embed(
-            text=str(getattr(source, "content", "") or ""),
-            jump_url=jump,
-            attachment_lines=attachment_lines,
-            avatar_url=avatar_url_from(self),
-        )
+        text = context.text if context is not None else str(getattr(source, "content", "") or "")
         try:
-            delivered, failed = await self._dm_all(recipients, embed, payloads)
+            delivered, failed = await self._dm_all(
+                recipients,
+                payloads,
+                text=text,
+                jump_url=jump,
+                problems=problems,
+            )
         except Exception:
             logger.exception("broadcast stopped during delivery")
             self.pending.mark(message_id, "sent")
@@ -551,7 +573,7 @@ class BroadcastBot(discord.Client):
             raise MemberListUnavailable(MEMBER_LIST_INCOMPLETE)
         return guild
 
-    async def _dm_all(self, recipients, embed: discord.Embed, payloads):
+    async def _dm_all(self, recipients, payloads, *, text: str, jump_url: str, problems):
         delivered: list[str] = []
         failed: list[DeliveryFailure] = []
         delay = float(self.settings.broadcast_dm_delay_seconds)
@@ -569,7 +591,7 @@ class BroadcastBot(discord.Client):
                         recipient.user_id,
                     )
                     continue
-                failure = await self._dm_recipient(recipient, embed, payloads)
+                failure = await self._dm_recipient(recipient, text, jump_url, payloads, problems)
             except Exception as exc:
                 logger.exception("broadcast DM failed user=%s", recipient.user_id)
                 failed.append(self._failure(recipient, failure_reason(exc)))
@@ -580,7 +602,7 @@ class BroadcastBot(discord.Client):
                 failed.append(failure)
         return delivered, failed
 
-    async def _dm_recipient(self, recipient: Recipient, embed: discord.Embed, payloads) -> DeliveryFailure | None:
+    async def _dm_recipient(self, recipient: Recipient, text: str, jump_url: str, payloads, problems) -> DeliveryFailure | None:
         try:
             user = await self._user_for_dm(recipient.user_id)
         except discord.NotFound:
@@ -591,16 +613,22 @@ class BroadcastBot(discord.Client):
         if user is None or not callable(getattr(user, "send", None)):
             return self._failure(recipient, "user not found")
         recipient = self._with_user_name(recipient, user)
-        batches = file_batches(list(payloads))
-        first = True
+        batches = plan_outbound_messages(
+            prefix_embeds=[],
+            text=text,
+            jump_url=jump_url,
+            payloads=payloads,
+            problems=problems,
+            avatar_url=avatar_url_from(self),
+        )
         for batch in batches:
             current = batch
 
-            async def attempt(current=current, first=first, user=user):
+            async def attempt(current=current, user=user):
                 kwargs = {"allowed_mentions": NO_MENTIONS}
-                if first:
-                    kwargs["embed"] = embed
-                files = files_from_payloads(current)
+                if current.embeds:
+                    kwargs["embeds"] = list(current.embeds)
+                files = files_from_payloads(list(current.payloads))
                 if files:
                     kwargs["files"] = files
                 await user.send(**kwargs)
@@ -610,7 +638,6 @@ class BroadcastBot(discord.Client):
             except Exception as exc:
                 logger.info("broadcast DM failed user=%s reason=%s", recipient.user_id, failure_reason(exc))
                 return self._failure(recipient, failure_reason(exc))
-            first = False
         return None
 
     async def _user_for_dm(self, user_id: str):
@@ -735,7 +762,54 @@ class BroadcastBot(discord.Client):
                 await edit(view=None)
             except discord.HTTPException:
                 logger.warning("could not clear broadcast buttons")
-        self.add_dynamic_items(BroadcastSendButton, BroadcastCancelButton)
+        self.add_dynamic_items(BroadcastSendButton, BroadcastCancelButton, BroadcastPeopleButton)
+
+    async def toggle_recipients(self, interaction: discord.Interaction, message_id: str) -> None:
+        message_id = str(message_id)
+        user_id = str(interaction.user.id)
+        item = self.pending.get(message_id)
+        if item is None:
+            await self._ephemeral(interaction, *self._claim_copy("missing"))
+            return
+        if str(item.get("poster_id")) != user_id:
+            await self._ephemeral(interaction, *self._claim_copy("wrong_user"))
+            return
+        if item.get("status") != "pending":
+            await self._ephemeral(interaction, "Not available", "This preview is no longer active.", "warning")
+            return
+        try:
+            context = await self._context_for(message_id, item)
+        except (SourceMissing, SourceUnavailable):
+            await self._ephemeral(
+                interaction,
+                "Not available",
+                "I couldn't read the original post, so I can't list the recipients.",
+                "warning",
+            )
+            return
+        if context.list_error or not context.recipients:
+            await self._ephemeral(
+                interaction,
+                "Recipients",
+                context.list_error or "There is nobody to list.",
+                "warning",
+            )
+            return
+        visible = not bool(item.get("show_recipients"))
+        if not self.pending.set_show_recipients(message_id, visible):
+            await self._ephemeral(interaction, "Not available", "This preview is no longer active.", "warning")
+            return
+        batches = self._batches_for(context, expanded=visible)
+        view = self._preview_view(message_id, context, expanded=visible)
+        embeds = list(batches[0].embeds) if batches else []
+        try:
+            if not interaction.response.is_done():
+                await interaction.response.edit_message(embeds=embeds, view=view)
+            elif interaction.message is not None:
+                await interaction.message.edit(embeds=embeds, view=view)
+        except (discord.HTTPException, AttributeError):
+            logger.warning("could not update the recipient list")
+            await self._ephemeral(interaction, "Not updated", "I couldn't update the recipient list.", "warning")
 
     async def _try_clear_preview(self, item: dict) -> None:
         channel_id = item.get("preview_channel_id")
@@ -751,7 +825,98 @@ class BroadcastBot(discord.Client):
             await message.edit(view=None)
         except (discord.HTTPException, TypeError, ValueError):
             logger.warning("could not clear a preview after restart")
-        self.add_dynamic_items(BroadcastSendButton, BroadcastCancelButton)
+        self.add_dynamic_items(BroadcastSendButton, BroadcastCancelButton, BroadcastPeopleButton)
+
+    async def _build_context(self, message, jump: str) -> PreviewContext:
+        try:
+            payloads, problems = await read_attachments(getattr(message, "attachments", ()) or ())
+        except Exception:
+            logger.exception("could not read preview attachments")
+            payloads, problems = [], ["attachments could not be copied"]
+        list_error = None
+        try:
+            recipients = await self._resolve_recipients()
+        except MemberListUnavailable as exc:
+            recipients = ()
+            list_error = preview_list_message(exc)
+        recipients = self._named(recipients, hint=getattr(message, "author", None))
+        return PreviewContext(
+            text=str(getattr(message, "content", "") or ""),
+            jump_url=jump,
+            payloads=payloads,
+            problems=problems,
+            recipients=recipients,
+            list_error=list_error,
+            test_mode=self.settings.broadcast_test_mode,
+        )
+
+    async def _context_for(self, message_id: str, item: dict) -> PreviewContext:
+        cached = self._contexts.get(message_id)
+        if cached is not None:
+            return cached
+        source = await self._load_source(item)
+        jump = message_jump_url(item.get("guild_id"), item.get("channel_id"), message_id)
+        context = await self._build_context(source, jump)
+        self._contexts[message_id] = context
+        self._sources[message_id] = source
+        return context
+
+    def _batches_for(self, context: PreviewContext, *, expanded: bool) -> list[OutboundBatch]:
+        preview = compose_preview_embeds(
+            test_mode=context.test_mode,
+            recipients=context.recipients,
+            expanded=expanded,
+            list_error=context.list_error,
+            avatar_url=avatar_url_from(self),
+        )
+        return plan_outbound_messages(
+            prefix_embeds=preview,
+            text=context.text,
+            jump_url=context.jump_url,
+            payloads=context.payloads,
+            problems=context.problems,
+            avatar_url=avatar_url_from(self),
+        )
+
+    def _preview_view(self, message_id: str, context: PreviewContext, *, expanded: bool) -> BroadcastPreviewView:
+        include = context.list_error is None and len(context.recipients) > 0
+        return BroadcastPreviewView(message_id, expanded=expanded, include_people=include)
+
+    async def _deliver_batches(self, message, batches: list[OutboundBatch], view):
+        if not batches:
+            raise PreviewDeliveryError(PREVIEW_DM_FAILED)
+        first, *rest = batches
+        kwargs = {
+            "embeds": list(first.embeds),
+            "view": view,
+            "allowed_mentions": NO_MENTIONS,
+        }
+        files = files_from_payloads(list(first.payloads))
+        if files:
+            kwargs["files"] = files
+        sent = await deliver_private_preview(message, **kwargs)
+        for batch in rest:
+            await self._send_extra(message, sent, batch)
+        return sent
+
+    async def _send_extra(self, message, sent, batch: OutboundBatch) -> None:
+        kwargs = {"allowed_mentions": NO_MENTIONS}
+        if batch.embeds:
+            kwargs["embeds"] = list(batch.embeds)
+        files = files_from_payloads(list(batch.payloads))
+        if files:
+            kwargs["files"] = files
+        channel = getattr(sent, "channel", None)
+        send = getattr(channel, "send", None)
+        try:
+            if callable(send):
+                await send(**kwargs)
+                return
+            author_send = getattr(getattr(message, "author", None), "send", None)
+            if callable(author_send):
+                await author_send(**kwargs)
+        except discord.HTTPException:
+            logger.warning("could not send the rest of the preview files")
 
     async def _post_log(self, record: dict) -> None:
         channel_id = self.settings.broadcast_log_channel_id
