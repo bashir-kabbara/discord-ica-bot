@@ -11,3 +11,5 @@ broadcast_log.jsonl
 broadcast_pending.json
 current_creators.json
 *.log
+base_audit.jsonl
+base_claims.json

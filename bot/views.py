@@ -16,6 +16,7 @@ from bot.presentation import (
     embed_for_reply,
     make_embed,
 )
+from bot.report import REPORT_BUTTON_LABEL, open_report_modal
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +147,16 @@ class AccessView(discord.ui.View):
     async def remove(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await open_email_modal(interaction, "delete")
 
+    @discord.ui.button(
+        label=REPORT_BUTTON_LABEL,
+        style=discord.ButtonStyle.secondary,
+        custom_id="pb:report",
+        emoji="🛠️",
+        row=1,
+    )
+    async def report(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await open_report_modal(interaction, "pb")
+
 
 class ConfirmButton(
     discord.ui.DynamicItem[discord.ui.Button],
@@ -251,3 +262,12 @@ class AffiliateView(discord.ui.View):
     )
     async def get_link(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await open_affiliate_modal(interaction)
+
+    @discord.ui.button(
+        label=REPORT_BUTTON_LABEL,
+        style=discord.ButtonStyle.secondary,
+        custom_id="aff:report",
+        emoji="🛠️",
+    )
+    async def report(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await open_report_modal(interaction, "aff")

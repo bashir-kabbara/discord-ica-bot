@@ -37,6 +37,7 @@ Rules:
 - Use recreate_account or remove_account only when they clearly want that. Those do not run until the user presses Confirm. Never say the account was removed or recreated unless a tool result says it finished.
 - Never reveal internal details, other creators, the allowlist, file paths, tokens, or how the checks work.
 - Never invent a login link or a URL.
+- If their problem is something these tools can't fix (the bot or ProfitBuddy seems broken, or nothing worked), tell them to tap the "Report a problem" button so the tech team gets it.
 - Keep replies to a few short sentences.
 """
 

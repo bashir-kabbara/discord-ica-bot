@@ -60,6 +60,7 @@ def test_profitbuddy_runtime_has_no_affiliate_command_and_ignores_that_channel()
         "access",
         "recreate",
         "remove",
+        "report",
     ]
     calls = []
 
@@ -97,7 +98,7 @@ def test_affiliate_runtime_does_not_construct_profitbuddy_or_claude(monkeypatch)
 
     bot = build_runtime(settings)
     assert isinstance(bot, AffiliateBot)
-    assert [command.name for command in bot.tree.get_commands()] == ["affiliate-link"]
+    assert [command.name for command in bot.tree.get_commands()] == ["affiliate-link", "report"]
     assert bot.intents.guilds is True
     assert bot.intents.guild_messages is True
     assert bot.intents.message_content is True
@@ -125,3 +126,40 @@ def test_affiliate_invite_permissions_and_intents_are_minimal():
     assert permissions.send_messages_in_threads is False
     assert permissions.administrator is False
     assert AFFILIATE_OAUTH_SCOPES == ("bot", "applications.commands")
+
+
+def test_affiliate_panel_has_a_report_button():
+    from bot.views import AffiliateView
+
+    view = AffiliateView()
+    assert [c.custom_id for c in view.children] == ["aff:get", "aff:report"]
+    assert view.children[1].label == "Report a problem"
+    assert view.is_persistent()
+
+
+def test_base_mode_is_accepted_and_uses_its_own_settings(monkeypatch):
+    import bot.__main__ as entry
+
+    calls = []
+    monkeypatch.setattr(entry, "load_dotenv", lambda *a, **k: None)
+    monkeypatch.setenv("BOT_MODE", "base")
+    import base_bot.__main__ as base_entry
+
+    monkeypatch.setattr(base_entry, "main", lambda: calls.append("base"))
+    entry.main()
+    assert calls == ["base"]
+
+
+def test_base_settings_take_discord_bot_token_in_their_own_service():
+    from base_bot.config import load_base_settings
+
+    settings = load_base_settings(
+        {
+            "DISCORD_BOT_TOKEN": "own-service-token",
+            "BASE_DISCORD_CHANNEL_ID": "123",
+            "CURRENT_CREATORS_PATH": "x.json",
+            "ICA_HUB_API_KEY": "test-key-0000000000",
+        }
+    )
+    assert settings.discord_bot_token == "own-service-token"
+    assert settings.provider == "ica_hub"
