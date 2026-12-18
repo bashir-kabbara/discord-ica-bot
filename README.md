@@ -4,6 +4,8 @@ Always-on Discord bot for one channel. A current SideShift creator reports **the
 
 The same repo also runs a second bot, ICA Affiliate Link Helper, when `BOT_MODE=affiliate`. That process is separate: its own Discord application, token, name, and avatar. The default `BOT_MODE=profitbuddy` does not load the affiliate feature.
 
+A third process, ICA Broadcast Bot, runs when `BOT_MODE=broadcast`. It is another Discord application. It does not load ProfitBuddy access or affiliate links.
+
 They can say it in plain words, tap a button, or use a slash command. Plain words go to Claude when `ANTHROPIC_API_KEY` is set. The buttons and slash commands always work, including when that key is missing or the assistant is down.
 
 It is not an invite tool. It will not add a friend, onboard a new person, or send access to an email that is not already on the current-creator list.
@@ -74,6 +76,61 @@ Env vars for this service:
 | `DISCORD_GUILD_ID` | no | Set to `1577755767942029432` so the slash command syncs immediately |
 
 `PROFITBUDDY_API_KEY`, `DISCORD_CHANNEL_ID`, and `ANTHROPIC_API_KEY` are not read in this mode.
+
+## ICA Broadcast Bot
+
+This is a third process from the same repo. Create another Discord application named `ICA Broadcast Bot`, with its own token. Deploy it as its own service with `BOT_MODE=broadcast`. Leave `BOT_MODE` unset on the ProfitBuddy service, and leave the affiliate service on `affiliate`.
+
+It only listens in `#content-breakdowns` (`1583525192737751242`) on the ICA Creators server (`1577755767942029432`). Every other channel, including the ProfitBuddy and affiliate channels, is ignored. Bot messages are ignored. It does not run ProfitBuddy access, affiliate lookup, threads, or Claude. It starts without `PROFITBUDDY_API_KEY`, `ANTHROPIC_API_KEY`, or `CURRENT_CREATORS_PATH`.
+
+An allowed poster writes a normal message in that channel. The bot shows that poster a preview with **Send** and **Cancel**. Nothing is DMed until Send. Cancel discards the preview. Only the poster who wrote the message can press the buttons. A second Send does not send again. The same source message is never broadcast twice.
+
+Discord cannot make a normal channel reply private. The preview is sent as a DM. If that DM cannot be delivered, the channel gets a short note that does not include the breakdown, and nothing is broadcast.
+
+`BROADCAST_TEST_MODE` defaults to `true`. In test mode the only recipients are the ids in `BROADCAST_TEST_RECIPIENT_IDS` (default `1481074752406814810`, Bachir / scalingpartner_86538). The preview says **TEST MODE** and lists those people. The bot does not read the member list in test mode, and it does not DM anyone outside that list.
+
+Set `BROADCAST_TEST_MODE=false` for a live send. Recipients are the human members of the guild. Bots are skipped. Members with a bot-managed role are skipped. Members with a managing role are skipped. The default managing roles are Creator Manager (`1579886919616041061`) and Content Manager-admin (`1582439061954498640`), via `BROADCAST_EXCLUDED_ROLE_IDS`. The guild owner (`1481074752406814810`) has neither role, so a live send includes him unless one of those roles is added to him. If the member list cannot be read, nothing is sent and the poster is told to enable the Server Members intent.
+
+The recipient DM is a gold Inner Circle Academy embed. It includes the original text (Loom links stay in the text), the attachments re-uploaded so the CDN links do not expire, and a link back to the channel post. DMs go out one at a time. `BROADCAST_DM_DELAY_SECONDS` defaults to `1.5`. A 429 waits for Discord's retry time and tries again. Afterward the poster gets a DM report: how many received it, and the name and username of anyone who did not, with the reason (DMs closed, error 50007, and similar).
+
+Every broadcast is one JSON line: poster, message id, time, mode (`test` or `live`), recipient count, delivered count, failures with reasons, and whether it was cancelled. The path is `BROADCAST_LOG_PATH`. When that is unset, the file is `/data/broadcast_log.jsonl` if `/data` exists, otherwise `broadcast_log.jsonl`. The process user has to be able to write it. In the Docker image that user is uid `10001`, the same as the ProfitBuddy container. `BROADCAST_LOG_CHANNEL_ID` posts the same summary to a private channel. It is not posted back into `#content-breakdowns`.
+
+Pending previews are stored next to that log (`broadcast_pending.json`, or `BROADCAST_PENDING_PATH`). Send is claimed in that file before the first DM, so a second click and a restart cannot both deliver. A preview whose buttons were delivered still works after a restart. A send that was already in flight is marked interrupted and is not resumed. A preview that never reached the poster is cancelled.
+
+Who may post is `BROADCAST_POSTER_IDS`, comma-separated Discord user ids. The default is Bachir (`1481074752406814810`). Adding Luke (`1579574759614845080`), Daryl, and Ammy is that variable only. Messages from anyone else never start a broadcast.
+
+Scheduled sends, sending to one group, and reminding people who did not react are not part of this bot.
+
+Invite this application with the `bot` scope and permission integer `117760`:
+
+```
+https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot&permissions=117760
+```
+
+That integer is View Channel, Send Messages, Embed Links, Attach Files, and Read Message History. Attach Files is what re-uploads images, videos, and other files. Do not grant Administrator. Manage Messages is not required.
+
+Privileged gateway intents: turn **Message Content Intent** and **Server Members Intent** on. Presence Intent stays off. The process requests Guilds, Guild Messages, Message Content, and Server Members. Server Members Intent has to be saved on the Bot page of this application or a live send refuses to go out. Test mode still previews without it.
+
+If `#content-breakdowns` is private, add the bot's role to that channel.
+
+Env vars for this service:
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `BOT_MODE` | yes | `broadcast` |
+| `DISCORD_BOT_TOKEN` | yes | Token from the ICA Broadcast Bot application |
+| `BROADCAST_CHANNEL_ID` | no | Default `1583525192737751242` (`#content-breakdowns`). `DISCORD_CHANNEL_ID` is not read |
+| `BROADCAST_GUILD_ID` | no | Default `1577755767942029432`. `DISCORD_GUILD_ID` is used when this is unset |
+| `BROADCAST_POSTER_IDS` | no | Comma-separated user ids. Default `1481074752406814810`. Add Luke `1579574759614845080`, Daryl, and Ammy here |
+| `BROADCAST_TEST_MODE` | no | Default `true`. `false` sends to the guild |
+| `BROADCAST_TEST_RECIPIENT_IDS` | no | The only recipients while test mode is on. Default `1481074752406814810` |
+| `BROADCAST_EXCLUDED_ROLE_IDS` | no | Managing roles skipped on a live send. Default Creator Manager `1579886919616041061` and Content Manager-admin `1582439061954498640` |
+| `BROADCAST_DM_DELAY_SECONDS` | no | Pause between DMs. Default `1.5` |
+| `BROADCAST_LOG_PATH` | no | JSONL path. Default `/data/broadcast_log.jsonl` when `/data` exists, else `broadcast_log.jsonl` |
+| `BROADCAST_LOG_CHANNEL_ID` | no | Optional private channel for the same summary |
+| `BROADCAST_PENDING_PATH` | no | Preview store. Default is `broadcast_pending.json` beside the log |
+
+`PROFITBUDDY_API_KEY`, `ANTHROPIC_API_KEY`, `CURRENT_CREATORS_PATH`, `AFFILIATE_LOOKUP_URL`, and `DISCORD_CHANNEL_ID` are not read in this mode.
 
 ## What a plain sentence does
 
@@ -172,7 +229,7 @@ Edit `.env`. Never commit that file.
 | Variable | Required | Meaning |
 | --- | --- | --- |
 | `DISCORD_BOT_TOKEN` | yes | Bot token from the Developer Portal |
-| `BOT_MODE` | no | `profitbuddy` (default) or `affiliate`. The existing service leaves this unset |
+| `BOT_MODE` | no | `profitbuddy` (default), `affiliate`, or `broadcast`. The existing service leaves this unset |
 | `DISCORD_CHANNEL_ID` | profitbuddy | ProfitBuddy channel id (`#profitbuddy-access-issues`). Matched by id, not by name. Not read when `BOT_MODE=affiliate` |
 | `PROFITBUDDY_API_KEY` | profitbuddy | ProfitBuddy webhook key itself. Not a file path. Not read when `BOT_MODE=affiliate` |
 | `CURRENT_CREATORS_PATH` | yes | Path to the allowlist JSON |
@@ -247,7 +304,7 @@ python -m bot
 
 The process has to stay up. Discord is a websocket, not a request the bot can answer from cron. Leave the terminal running, or use the Docker or systemd setup below. When it is connected, the bot shows online and logs `logged in as ...`.
 
-Outward network for the ProfitBuddy process: Discord (`discord.com`, `gateway.discord.gg`), `api.profitbuddy.ai`, and `api.anthropic.com` when the assistant is enabled. The affiliate process needs Discord plus `script.google.com` and `script.googleusercontent.com`. It does not call ProfitBuddy or Anthropic.
+Outward network for the ProfitBuddy process: Discord (`discord.com`, `gateway.discord.gg`), `api.profitbuddy.ai`, and `api.anthropic.com` when the assistant is enabled. The affiliate process needs Discord plus `script.google.com` and `script.googleusercontent.com`. It does not call ProfitBuddy or Anthropic. The broadcast process needs Discord only, including the CDN when it re-uploads attachments. It does not call ProfitBuddy, Anthropic, or Google.
 
 ## Run in Docker
 
@@ -306,7 +363,7 @@ WantedBy=multi-user.target
 ## Layout
 
 ```
-bot/                discord.py app, allowlist, ProfitBuddy client, affiliate bot, handler, assistant, buttons
+bot/                discord.py app, allowlist, ProfitBuddy client, affiliate bot, broadcast bot, handler, assistant, buttons
 bot/dry_run.py      fake ProfitBuddy, no tokens
 tests/              pytest, HTTP and Claude are mocked
 current_creators.example.json

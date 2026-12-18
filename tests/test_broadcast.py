@@ -1,0 +1,1013 @@
+"""ICA Broadcast Bot. Discord is mocked. Existing modes are not started."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import discord
+import pytest
+
+from bot.affiliate_app import build_affiliate_intents
+from bot.broadcast import (
+    BROADCAST_AUTHOR,
+    BROADCAST_FOOTER,
+    BROADCAST_GOLD,
+    MEMBER_LIST_INTENT,
+    DeliveryFailure,
+    FilePayload,
+    MemberRecord,
+    Recipient,
+    RecipientPlan,
+    allowed_to_dm,
+    compose_broadcast_embed,
+    compose_preview_embed,
+    compose_report_embed,
+    deliver_private_preview,
+    enforce_test_recipients,
+    exclusion_reason,
+    explicit_parameter,
+    failure_reason,
+    file_batches,
+    is_allowed_poster,
+    member_list_is_complete,
+    message_jump_url,
+    plan_recipients,
+    rate_limit_wait,
+    read_attachments,
+    safe_filename,
+    send_with_retries,
+    should_preview,
+)
+from bot.broadcast_app import (
+    BROADCAST_BOT_PERMISSIONS,
+    BROADCAST_OAUTH_SCOPES,
+    BroadcastBot,
+    BroadcastPreviewView,
+    build_broadcast_intents,
+)
+from bot.broadcast_store import BroadcastLog, PendingBroadcasts
+from bot.config import BOT_MODE_BROADCAST, Settings, load_settings
+from bot.discord_app import build_intents
+
+GUILD = "1577755767942029432"
+CHANNEL = "1583525192737751242"
+POSTER = "1481074752406814810"
+LUKE = "1579574759614845080"
+CREATOR_MANAGER = "1579886919616041061"
+CONTENT_MANAGER = "1582439061954498640"
+LOOM = "Watch the breakdown https://www.loom.com/share/abc123"
+
+
+def _settings(tmp_path, **overrides):
+    values = dict(
+        discord_bot_token="test-discord-token",
+        channel_id="",
+        profitbuddy_api_key="",
+        current_creators_path="",
+        bot_mode=BOT_MODE_BROADCAST,
+        guild_id=GUILD,
+        broadcast_channel_id=CHANNEL,
+        broadcast_guild_id=GUILD,
+        broadcast_poster_ids=(POSTER,),
+        broadcast_test_mode=True,
+        broadcast_test_recipient_ids=(POSTER,),
+        broadcast_excluded_role_ids=(CREATOR_MANAGER, CONTENT_MANAGER),
+        broadcast_dm_delay_seconds=0,
+        broadcast_log_path=str(tmp_path / "broadcast_log.jsonl"),
+        broadcast_pending_path=str(tmp_path / "broadcast_pending.json"),
+    )
+    values.update(overrides)
+    return Settings(**values)
+
+
+class Response:
+    def __init__(self):
+        self.messages = []
+        self.deferred = None
+        self._done = False
+
+    def is_done(self):
+        return self._done
+
+    async def send_message(self, **kwargs):
+        self._done = True
+        self.messages.append(kwargs)
+
+    async def defer(self, **kwargs):
+        self._done = True
+        self.deferred = kwargs
+
+
+class Followup:
+    def __init__(self):
+        self.messages = []
+
+    async def send(self, **kwargs):
+        self.messages.append(kwargs)
+
+
+class PreviewMessage:
+    def __init__(self):
+        self.edits = []
+
+    async def edit(self, **kwargs):
+        self.edits.append(kwargs)
+
+
+class Author:
+    def __init__(self, user_id, *, bot=False, name="Bachir", username="scalingpartner_86538"):
+        self.id = int(user_id)
+        self.bot = bot
+        self.display_name = name
+        self.name = username
+        self.sent = []
+        self.dm_error = None
+
+    async def send(self, **kwargs):
+        if self.dm_error is not None:
+            raise self.dm_error
+        self.sent.append(kwargs)
+        return SimpleNamespace(id=4242, channel=SimpleNamespace(id=5151))
+
+
+class Attachment:
+    def __init__(self, filename, data, size=None):
+        self.filename = filename
+        self.size = len(data) if size is None else size
+        self.data = data
+
+    async def read(self):
+        return self.data
+
+
+class SourceMessage:
+    def __init__(
+        self,
+        author,
+        content=LOOM,
+        *,
+        channel_id=CHANNEL,
+        message_id=999,
+        attachments=(),
+        guild=True,
+        message_type=None,
+    ):
+        self.id = message_id
+        self.author = author
+        self.content = content
+        self.attachments = list(attachments)
+        self.channel = SimpleNamespace(id=int(channel_id))
+        self.guild = SimpleNamespace(id=int(GUILD)) if guild else None
+        self.type = discord.MessageType.default if message_type is None else message_type
+        self.replies = []
+
+    async def reply(self, content=None, **kwargs):
+        self.replies.append(kwargs)
+        return SimpleNamespace(id=1, channel=self.channel)
+
+
+class Interaction:
+    def __init__(self, user_id, *, guild=None):
+        self.user = SimpleNamespace(id=int(user_id), bot=False, name="someone", display_name="Someone")
+        self.response = Response()
+        self.followup = Followup()
+        self.guild = guild
+        self.message = PreviewMessage()
+
+
+class DmUser:
+    def __init__(self, user_id, name, username, send=None):
+        self.id = int(user_id)
+        self.display_name = name
+        self.name = username
+        self.sent = []
+        self._send = send
+
+    async def send(self, **kwargs):
+        if self._send is not None:
+            return await self._send(self, **kwargs)
+        self.sent.append(kwargs)
+        return SimpleNamespace(id=1)
+
+
+def _bot(tmp_path, **overrides):
+    bot = BroadcastBot(_settings(tmp_path, **overrides))
+    bot.get_user = lambda user_id: None
+
+    async def fetch_user(user_id):
+        raise AssertionError(f"unexpected fetch_user {user_id}")
+
+    async def fetch_channel(channel_id):
+        raise AssertionError(f"unexpected fetch_channel {channel_id}")
+
+    async def fetch_guild(guild_id):
+        raise AssertionError(f"unexpected fetch_guild {guild_id}")
+
+    def get_guild(guild_id):
+        raise AssertionError(f"unexpected guild {guild_id}")
+
+    bot.fetch_user = fetch_user
+    bot.fetch_channel = fetch_channel
+    bot.fetch_guild = fetch_guild
+    bot.get_guild = get_guild
+    bot.get_channel = lambda channel_id: None
+    return bot
+
+
+def _texts(interaction: Interaction) -> str:
+    chunks = []
+    for bucket in (interaction.response.messages, interaction.followup.messages):
+        for item in bucket:
+            embed = item.get("embed")
+            if embed is not None:
+                chunks.append(embed.description or "")
+                chunks.extend(field.value or "" for field in embed.fields)
+            if item.get("content"):
+                chunks.append(str(item["content"]))
+    return "\n".join(chunks)
+
+
+def _records(path) -> list[dict]:
+    text = open(path, encoding="utf-8").read()
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+
+def _forbidden():
+    response = SimpleNamespace(status=403, reason="Forbidden", headers={})
+    return discord.Forbidden(response, {"code": 50007, "message": "Cannot send messages to this user"})
+
+
+def _role(role_id, *, bot_managed=False):
+    role = SimpleNamespace(id=int(role_id))
+    role.is_bot_managed = lambda: bot_managed
+    return role
+
+
+def _member(user_id, name, username, *, roles=(), bot=False):
+    return SimpleNamespace(
+        id=int(user_id),
+        display_name=name,
+        name=username,
+        roles=list(roles),
+        bot=bot,
+    )
+
+
+def test_poster_authorization_is_config_and_ignores_bots():
+    posters = (POSTER, LUKE)
+    assert is_allowed_poster(POSTER, posters, is_bot=False)
+    assert is_allowed_poster(LUKE, posters, is_bot=False)
+    assert not is_allowed_poster("5", posters, is_bot=False)
+    assert not is_allowed_poster(POSTER, posters, is_bot=True)
+    assert should_preview(
+        is_bot=False,
+        author_id=POSTER,
+        channel_id=CHANNEL,
+        configured_channel_id=CHANNEL,
+        poster_ids=(POSTER,),
+        is_regular_message=True,
+        has_body=True,
+        already_handled=False,
+        is_dm=False,
+    )
+    assert not should_preview(
+        is_bot=False,
+        author_id=LUKE,
+        channel_id=CHANNEL,
+        configured_channel_id=CHANNEL,
+        poster_ids=(POSTER,),
+        is_regular_message=True,
+        has_body=True,
+        already_handled=False,
+        is_dm=False,
+    )
+
+
+def test_test_mode_never_adds_guild_members_and_live_mode_skips_managing_roles():
+    owner = MemberRecord(POSTER, "Bachir", "scalingpartner_86538", False, frozenset(), False)
+    luke = MemberRecord(LUKE, "Luke", "luke", False, frozenset({CREATOR_MANAGER}), False)
+    admin = MemberRecord("3", "Ada", "ada", False, frozenset({CONTENT_MANAGER}), False)
+    bot = MemberRecord("4", "Botty", "botty", True, frozenset(), False)
+    bot_role = MemberRecord("5", "Pat", "pat", False, frozenset({"50"}), True)
+    creator = MemberRecord("6", "Casey", "casey", False, frozenset({"111"}), False)
+    owner_promoted = MemberRecord(POSTER, "Bachir", "scalingpartner_86538", False, frozenset({CREATOR_MANAGER}), False)
+    members = [owner, luke, admin, bot, bot_role, creator]
+
+    assert exclusion_reason(owner, (CREATOR_MANAGER, CONTENT_MANAGER)) is None
+    assert exclusion_reason(luke, (CREATOR_MANAGER, CONTENT_MANAGER)) == "managing_role"
+    assert exclusion_reason(admin, (CREATOR_MANAGER, CONTENT_MANAGER)) == "managing_role"
+    assert exclusion_reason(bot, ()) == "bot"
+    assert exclusion_reason(bot_role, ()) == "bot_role"
+    assert exclusion_reason(owner_promoted, (CREATOR_MANAGER,)) == "managing_role"
+
+    live = plan_recipients(
+        test_mode=False,
+        test_recipient_ids=(POSTER,),
+        members=members,
+        excluded_role_ids=(CREATOR_MANAGER, CONTENT_MANAGER),
+    )
+    assert [item.user_id for item in live.recipients] == [POSTER, "6"]
+
+    test_plan = plan_recipients(
+        test_mode=True,
+        test_recipient_ids=(POSTER,),
+        members=members,
+        excluded_role_ids=(),
+    )
+    assert [item.user_id for item in test_plan.recipients] == [POSTER]
+    poisoned = enforce_test_recipients(
+        RecipientPlan("live", live.recipients + (Recipient("999", "Stranger", "stranger"),)),
+        test_mode=True,
+        test_recipient_ids=(POSTER,),
+    )
+    assert [item.user_id for item in poisoned.recipients] == [POSTER]
+    assert allowed_to_dm("999", test_mode=True, test_recipient_ids=(POSTER,)) is False
+    assert allowed_to_dm(POSTER, test_mode=True, test_recipient_ids=(POSTER,)) is True
+    assert member_list_is_complete(2, 2)
+    assert not member_list_is_complete(1, 2)
+    assert not member_list_is_complete(0, None)
+
+
+def test_content_embed_keeps_links_attachments_and_the_jump_url():
+    jump = message_jump_url(GUILD, CHANNEL, 999)
+    embed = compose_broadcast_embed(
+        text=LOOM,
+        jump_url=jump,
+        attachment_lines=["walkthrough.mp4", "notes.png"],
+    )
+    assert "https://www.loom.com/share/abc123" in embed.description
+    assert jump in embed.fields[0].value
+    assert embed.url == jump
+    assert "walkthrough.mp4" in embed.fields[1].value
+    assert embed.author.name == BROADCAST_AUTHOR
+    assert embed.footer.text == BROADCAST_FOOTER
+    assert embed.color.value == BROADCAST_GOLD
+    preview = compose_preview_embed(
+        test_mode=True,
+        recipients=(Recipient(POSTER, "Bachir", "scalingpartner_86538"),),
+    )
+    assert "TEST MODE" in preview.description
+    assert POSTER in preview.description
+    assert "Bachir" in preview.description
+    live_preview = compose_preview_embed(test_mode=False, recipients=())
+    assert "TEST MODE" not in live_preview.description
+    report = compose_report_embed(
+        test_mode=True,
+        delivered=1,
+        recipient_count=2,
+        failed=[DeliveryFailure("42", "Casey", "casey", "DMs closed (error 50007)")],
+    )
+    assert "TEST MODE" in report.description
+    assert "Casey (@casey): DMs closed (error 50007)" in report.fields[0].value
+
+
+def test_failure_reasons_and_rate_limit_retry():
+    forbidden = _forbidden()
+    assert failure_reason(forbidden) == "DMs closed (error 50007)"
+    limited = discord.RateLimited(0.4)
+    assert failure_reason(limited) == "rate limited (429)"
+    response = SimpleNamespace(status=429, reason="Too Many Requests", headers={"Retry-After": "2"})
+    http_limited = discord.HTTPException(response, {"message": "slow down", "code": 0})
+    assert rate_limit_wait(http_limited) == 2
+    assert rate_limit_wait(limited) == 0.4
+    assert rate_limit_wait(forbidden) is None
+
+    calls = {"n": 0}
+    slept = []
+
+    async def send():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise discord.RateLimited(0.4)
+        return "ok"
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    result = asyncio.run(send_with_retries(send, sleep=sleep, max_attempts=3))
+    assert result == "ok"
+    assert calls["n"] == 2
+    assert slept == [0.4]
+
+    async def always():
+        raise discord.RateLimited(0.1)
+
+    with pytest.raises(discord.RateLimited):
+        asyncio.run(send_with_retries(always, sleep=sleep, max_attempts=2))
+
+
+def test_attachment_bytes_are_rebuilt_per_send_and_paths_are_stripped():
+    assert safe_filename("../../etc/passwd", 1) == "passwd"
+    assert safe_filename("", 2) == "attachment-2"
+    assert len(file_batches([FilePayload(str(i), b"x") for i in range(11)])) == 2
+
+    class Good:
+        filename = "clip.mp4"
+        size = 3
+
+        async def read(self):
+            return b"mp4"
+
+    class Broken:
+        filename = "notes.txt"
+        size = 1
+
+        async def read(self):
+            raise OSError("gone")
+
+    class Huge:
+        filename = "raw.mov"
+        size = 26 * 1024 * 1024
+
+        async def read(self):
+            raise AssertionError("too large to read")
+
+    payloads, lines = asyncio.run(read_attachments([Good(), Broken(), Huge()]))
+    assert payloads == [FilePayload("clip.mp4", b"mp4")]
+    assert lines == ["clip.mp4", "notes.txt could not be copied", "raw.mov was too large to re-upload"]
+
+
+def test_private_reply_is_used_only_when_it_is_actually_private():
+    async def exercise():
+        author = Author(POSTER)
+        message = SourceMessage(author)
+
+        async def public_reply(content=None, **kwargs):
+            message.replies.append(kwargs)
+            return SimpleNamespace(id=1, channel=message.channel)
+
+        message.reply = public_reply
+        assert explicit_parameter(message.reply, "ephemeral") is False
+        sent = await deliver_private_preview(message, content="preview")
+        assert sent.id == 4242
+        assert author.sent[0]["content"] == "preview"
+        assert message.replies == []
+
+        private = SourceMessage(Author(POSTER))
+
+        async def private_reply(content=None, *, ephemeral=False, **kwargs):
+            private.replies.append({"ephemeral": ephemeral, **kwargs})
+            return SimpleNamespace(id=9, channel=SimpleNamespace(id=8))
+
+        private.reply = private_reply
+        sent = await deliver_private_preview(private, content="preview")
+        assert sent.id == 9
+        assert private.replies[0]["ephemeral"] is True
+        assert private.author.sent == []
+
+    asyncio.run(exercise())
+
+
+def test_pending_claim_is_durable_and_restart_does_not_resume(tmp_path):
+    path = tmp_path / "pending.json"
+    store = PendingBroadcasts(str(path))
+    assert store.create(message_id="999", channel_id=CHANNEL, guild_id=GUILD, poster_id=POSTER)
+    assert store.create(message_id="999", channel_id=CHANNEL, guild_id=GUILD, poster_id=POSTER) is False
+    assert store.claim_send("999", LUKE) == "wrong_user"
+    assert store.get("999")["status"] == "pending"
+    assert store.claim_send("999", POSTER) == "ok"
+    reloaded = PendingBroadcasts(str(path))
+    assert reloaded.get("999")["status"] == "sending"
+    assert reloaded.claim_send("999", POSTER) == "already"
+    recovered = reloaded.recover_on_startup()
+    assert recovered[0]["status"] == "interrupted"
+    assert PendingBroadcasts(str(path)).get("999")["status"] == "interrupted"
+
+    orphan = PendingBroadcasts(str(tmp_path / "orphan.json"))
+    orphan.create(message_id="7", channel_id=CHANNEL, guild_id=GUILD, poster_id=POSTER)
+    cancelled = orphan.recover_on_startup()
+    assert cancelled[0]["status"] == "cancelled"
+    assert orphan.cancel("7", POSTER) == "cancelled"
+
+
+def test_only_an_allowed_human_in_the_source_channel_gets_a_preview(tmp_path):
+    bot = _bot(tmp_path)
+    poster = Author(POSTER)
+    message = SourceMessage(poster, attachments=[Attachment("clip.mp4", b"mp4")])
+
+    async def run():
+        await bot.on_message(message)
+        await bot.on_message(message)
+        stranger = SourceMessage(Author(LUKE, name="Luke", username="luke"), message_id=1000)
+        await bot.on_message(stranger)
+        bot_author = SourceMessage(Author(POSTER, bot=True), message_id=1001)
+        await bot.on_message(bot_author)
+        other_channel = SourceMessage(Author(POSTER), message_id=1002, channel_id="1")
+        await bot.on_message(other_channel)
+        dm = SourceMessage(Author(POSTER), message_id=1003, guild=False)
+        await bot.on_message(dm)
+
+    asyncio.run(run())
+    assert len(poster.sent) == 1
+    preview, content = poster.sent[0]["embeds"]
+    view = poster.sent[0]["view"]
+    assert "TEST MODE" in preview.description
+    assert POSTER in preview.description
+    assert "https://www.loom.com/share/abc123" in content.description
+    jump = message_jump_url(GUILD, CHANNEL, 999)
+    assert jump in content.fields[0].value
+    assert "clip.mp4" in content.fields[1].value
+    assert [child.item.label for child in view.children] == ["Send", "Cancel"]
+    assert [child.custom_id for child in view.children] == ["bc:send:999", "bc:cancel:999"]
+    assert message.replies == []
+    assert BroadcastPreviewView("999").timeout is None
+
+
+def test_cancel_discards_and_a_second_send_does_not_deliver(tmp_path):
+    bot = _bot(tmp_path)
+    poster = Author(POSTER)
+    message = SourceMessage(poster)
+
+    async def run():
+        await bot.on_message(message)
+        wrong = Interaction(LUKE)
+        await bot.confirm_broadcast(wrong, message.id)
+        cancel = Interaction(POSTER)
+        await bot.cancel_broadcast(cancel, message.id)
+        again = Interaction(POSTER)
+        await bot.confirm_broadcast(again, message.id)
+        return wrong, cancel, again
+
+    wrong, cancel, again = asyncio.run(run())
+    assert "Only the person who posted this" in _texts(wrong)
+    assert "Nothing was sent" in _texts(cancel)
+    assert "already" in _texts(again).lower() or "cancelled" in _texts(again).lower()
+    records = _records(bot.log.path)
+    assert records[-1]["cancelled"] is True
+    assert records[-1]["poster_id"] == POSTER
+    assert records[-1]["message_id"] == "999"
+    assert records[-1]["delivered"] == 0
+    assert records[-1]["mode"] == "test"
+    assert bot.pending.get("999")["status"] == "cancelled"
+
+
+def test_double_send_delivers_once(tmp_path):
+    bot = _bot(tmp_path, broadcast_test_recipient_ids=("42",))
+    poster = Author(POSTER)
+    message = SourceMessage(poster, message_id=50)
+    calls = []
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def send(user, **kwargs):
+        calls.append(kwargs)
+        started.set()
+        await release.wait()
+        return SimpleNamespace(id=1)
+
+    user = DmUser(42, "Casey", "casey", send=send)
+
+    async def fetch_user(user_id):
+        assert str(user_id) == "42"
+        return user
+
+    bot.fetch_user = fetch_user
+
+    async def run():
+        await bot.on_message(message)
+        first = Interaction(POSTER)
+        second = Interaction(POSTER)
+        task = asyncio.create_task(bot.confirm_broadcast(first, message.id))
+        await started.wait()
+        other = asyncio.create_task(bot.confirm_broadcast(second, message.id))
+        await asyncio.sleep(0)
+        release.set()
+        await task
+        await other
+        return first, second
+
+    first, second = asyncio.run(run())
+    assert len(calls) == 1
+    assert "https://www.loom.com/share/abc123" in calls[0]["embed"].description
+    assert message_jump_url(GUILD, CHANNEL, 50) in calls[0]["embed"].fields[0].value
+    assert "already" in _texts(second).lower()
+    assert bot.pending.get("50")["status"] == "sent"
+    assert "TEST MODE" in _texts(first)
+
+
+def test_send_reuploads_attachments_and_links_back(tmp_path):
+    bot = _bot(tmp_path, broadcast_test_recipient_ids=("42",))
+    attachment = Attachment("walkthrough.mp4", b"video-bytes")
+    poster = Author(POSTER)
+    message = SourceMessage(poster, attachments=[attachment], message_id=77)
+    sent = []
+
+    async def fetch_user(user_id):
+        assert str(user_id) == "42"
+
+        async def send(user, **kwargs):
+            sent.append(kwargs)
+            return SimpleNamespace(id=1)
+
+        return DmUser(42, "Casey", "casey", send=send)
+
+    bot.fetch_user = fetch_user
+
+    async def run():
+        await bot.on_message(message)
+        interaction = Interaction(POSTER)
+        await bot.confirm_broadcast(interaction, message.id)
+        return interaction
+
+    interaction = asyncio.run(run())
+    assert len(sent) == 1
+    embed = sent[0]["embed"]
+    jump = message_jump_url(GUILD, CHANNEL, 77)
+    assert "https://www.loom.com/share/abc123" in embed.description
+    assert jump in embed.fields[0].value
+    assert embed.url == jump
+    assert "walkthrough.mp4" in embed.fields[1].value
+    sent[0]["files"][0].fp.seek(0)
+    assert sent[0]["files"][0].fp.read() == b"video-bytes"
+    assert "TEST MODE" not in embed.description
+    assert "TEST MODE" in _texts(interaction)
+    record = _records(bot.log.path)[-1]
+    assert record["status"] == "sent"
+    assert record["delivered"] == 1
+    assert record["recipient_count"] == 1
+    assert record["cancelled"] is False
+
+
+def test_test_mode_does_not_read_members_or_dm_anyone_else(tmp_path):
+    bot = _bot(
+        tmp_path,
+        broadcast_test_recipient_ids=("42",),
+        broadcast_excluded_role_ids=(),
+    )
+    fetched = []
+
+    async def fetch_user(user_id):
+        fetched.append(str(user_id))
+        return DmUser(user_id, "Casey", "casey")
+
+    bot.fetch_user = fetch_user
+
+    async def chunk():
+        raise AssertionError("test mode must not read the member list")
+
+    bot.get_guild = lambda guild_id: SimpleNamespace(chunk=chunk, members=[], member_count=99)
+
+    async def run():
+        await bot.on_message(SourceMessage(Author(POSTER), message_id=8))
+        await bot._dm_all(
+            (Recipient("999", "Stranger", "stranger"), Recipient("42", "Casey", "casey")),
+            compose_broadcast_embed(text="x", jump_url="https://discord.com/channels/1/2/3"),
+            [],
+        )
+        interaction = Interaction(POSTER)
+        await bot.confirm_broadcast(interaction, 8)
+        return interaction
+
+    interaction = asyncio.run(run())
+    assert fetched == ["42", "42"]
+    assert "TEST MODE" in _texts(interaction)
+    assert "42" in bot._sources["8"].author.sent[0]["embeds"][0].description
+
+
+def test_live_mode_excludes_managers_bots_and_bot_roles(tmp_path):
+    bot = _bot(tmp_path, broadcast_test_mode=False, broadcast_dm_delay_seconds=0)
+    members = [
+        _member(POSTER, "Bachir", "scalingpartner_86538"),
+        _member(LUKE, "Luke", "luke", roles=[_role(CREATOR_MANAGER)]),
+        _member("3", "Ada", "ada", roles=[_role(CONTENT_MANAGER)]),
+        _member("4", "Botty", "botty", bot=True),
+        _member("5", "Pat", "pat", roles=[_role("50", bot_managed=True)]),
+        _member("6", "Casey", "casey"),
+    ]
+    guild = SimpleNamespace(id=int(GUILD), members=members, member_count=len(members))
+
+    async def chunk():
+        return members
+
+    guild.chunk = chunk
+    bot.get_guild = lambda guild_id: guild
+    fetched = []
+
+    async def fetch_user(user_id):
+        fetched.append(str(user_id))
+        return DmUser(user_id, "Member", f"user{user_id}")
+
+    bot.fetch_user = fetch_user
+
+    async def run():
+        await bot.on_message(SourceMessage(Author(POSTER), message_id=15))
+        interaction = Interaction(POSTER)
+        await bot.confirm_broadcast(interaction, 15)
+        return interaction
+
+    asyncio.run(run())
+    assert fetched == [POSTER, "6"]
+    assert "TEST MODE" not in bot._sources["15"].author.sent[0]["embeds"][0].description
+    record = _records(bot.log.path)[-1]
+    assert record["mode"] == "live"
+    assert record["delivered"] == 2
+    assert record["recipient_count"] == 2
+
+
+def test_member_list_failure_sends_nothing_and_can_be_retried(tmp_path):
+    bot = _bot(tmp_path, broadcast_test_mode=False)
+    state = {"fail": True}
+    members = [_member(POSTER, "Bachir", "scalingpartner_86538"), _member("6", "Casey", "casey")]
+    guild = SimpleNamespace(id=int(GUILD), members=members, member_count=len(members))
+
+    async def chunk():
+        if state["fail"]:
+            raise discord.ClientException("Intents.members is not enabled.")
+        return members
+
+    guild.chunk = chunk
+    bot.get_guild = lambda guild_id: guild
+    fetched = []
+
+    async def fetch_user(user_id):
+        fetched.append(str(user_id))
+        return DmUser(user_id, "Member", "member")
+
+    bot.fetch_user = fetch_user
+
+    async def run():
+        await bot.on_message(SourceMessage(Author(POSTER), message_id=4))
+        first = Interaction(POSTER)
+        await bot.confirm_broadcast(first, 4)
+        assert bot.pending.get("4")["status"] == "pending"
+        state["fail"] = False
+        second = Interaction(POSTER)
+        await bot.confirm_broadcast(second, 4)
+        return first
+
+    first = asyncio.run(run())
+    assert "server members" in _texts(first).lower()
+    assert "nothing was sent" in _texts(first).lower()
+    assert fetched == [POSTER, "6"]
+    assert _records(bot.log.path)[0]["status"] == "not_sent"
+    assert _records(bot.log.path)[-1]["status"] == "sent"
+
+    incomplete = _bot(tmp_path, broadcast_test_mode=False)
+    short = SimpleNamespace(id=int(GUILD), members=members[:1], member_count=10)
+
+    async def chunk_ok():
+        return short.members
+
+    short.chunk = chunk_ok
+    incomplete.get_guild = lambda guild_id: short
+    incomplete.fetch_user = fetch_user
+
+    async def run_short():
+        await incomplete.on_message(SourceMessage(Author(POSTER), message_id=5))
+        interaction = Interaction(POSTER)
+        await incomplete.confirm_broadcast(interaction, 5)
+        return interaction
+
+    blocked = asyncio.run(run_short())
+    assert "nothing was sent" in _texts(blocked).lower()
+    assert incomplete.pending.get("5")["status"] == "pending"
+
+
+def test_failure_report_names_the_people_and_writes_the_log(tmp_path):
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    log_channel = SimpleNamespace(sent=[])
+
+    async def log_send(content, **kwargs):
+        log_channel.sent.append(content)
+
+    log_channel.send = log_send
+    bot = _bot(
+        tmp_path,
+        broadcast_test_recipient_ids=("100", "200"),
+        broadcast_dm_delay_seconds=1.5,
+        broadcast_log_channel_id="999",
+    )
+    bot.sleep = sleep
+    bot.get_channel = lambda channel_id: log_channel if int(channel_id) == 999 else None
+
+    async def fetch_user(user_id):
+        if str(user_id) == "100":
+            return DmUser(100, "Ari", "ari")
+
+        async def fail(user, **kwargs):
+            raise _forbidden()
+
+        return DmUser(200, "Casey", "casey", send=fail)
+
+    bot.fetch_user = fetch_user
+
+    async def run():
+        await bot.on_message(SourceMessage(Author(POSTER), message_id=60))
+        interaction = Interaction(POSTER)
+        await bot.confirm_broadcast(interaction, 60)
+        return interaction
+
+    interaction = asyncio.run(run())
+    report = _texts(interaction)
+    assert "Casey (@casey): DMs closed (error 50007)" in report
+    assert "TEST MODE" in report
+    assert slept == [1.5]
+    record = _records(bot.log.path)[-1]
+    assert record["delivered"] == 1
+    assert record["recipient_count"] == 2
+    assert record["failed"][0]["username"] == "casey"
+    assert record["failed"][0]["reason"] == "DMs closed (error 50007)"
+    assert record["cancelled"] is False
+    assert record["poster_id"] == POSTER
+    assert record["message_id"] == "60"
+    assert record["mode"] == "test"
+    assert record["timestamp"]
+    assert "Casey" in log_channel.sent[0]
+    assert "50007" in log_channel.sent[0]
+    assert LOOM not in log_channel.sent[0]
+    assert LOOM not in open(bot.log.path, encoding="utf-8").read()
+
+
+def test_rate_limit_is_retried_before_the_next_person(tmp_path):
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    bot = _bot(tmp_path, broadcast_test_recipient_ids=("42",))
+    bot.sleep = sleep
+    attempts = {"n": 0}
+
+    async def fetch_user(user_id):
+        async def send(user, **kwargs):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise discord.RateLimited(0.25)
+            user.sent.append(kwargs)
+            return SimpleNamespace(id=1)
+
+        return DmUser(42, "Casey", "casey", send=send)
+
+    bot.fetch_user = fetch_user
+
+    async def run():
+        await bot.on_message(SourceMessage(Author(POSTER), message_id=61))
+        await bot.confirm_broadcast(Interaction(POSTER), 61)
+
+    asyncio.run(run())
+    assert attempts["n"] == 2
+    assert slept == [0.25]
+    assert _records(bot.log.path)[-1]["delivered"] == 1
+
+
+def test_closed_preview_dm_does_not_publish_the_breakdown(tmp_path):
+    bot = _bot(tmp_path)
+    poster = Author(POSTER)
+    poster.dm_error = _forbidden()
+    message = SourceMessage(poster, message_id=70)
+
+    async def run():
+        await bot.on_message(message)
+
+    asyncio.run(run())
+    assert poster.sent == []
+    assert message.replies
+    hint = message.replies[0]["embed"].description
+    assert "loom" not in hint.lower()
+    assert "nothing was sent" in hint.lower()
+    record = _records(bot.log.path)[-1]
+    assert record["cancelled"] is True
+    assert "loom.com" not in open(bot.log.path, encoding="utf-8").read()
+
+
+def test_restart_keeps_a_pending_preview_and_drops_an_in_flight_send(tmp_path):
+    settings = _settings(tmp_path)
+    first = BroadcastBot(settings)
+    first.get_user = lambda user_id: None
+    first.get_channel = lambda channel_id: None
+    first.get_guild = lambda guild_id: (_ for _ in ()).throw(AssertionError("guild"))
+
+    async def fetch_user(user_id):
+        raise AssertionError(f"unexpected fetch_user {user_id}")
+
+    first.fetch_user = fetch_user
+
+    async def preview():
+        await first.on_message(SourceMessage(Author(POSTER), message_id=80))
+
+    asyncio.run(preview())
+    assert first.pending.get("80")["preview_message_id"] == "4242"
+
+    resumed = BroadcastBot(settings)
+    resumed.fetch_user = fetch_user
+    resumed.get_user = lambda user_id: None
+    resumed.get_guild = lambda guild_id: (_ for _ in ()).throw(AssertionError("guild"))
+
+    async def cancel():
+        interaction = Interaction(POSTER)
+        await resumed.cancel_broadcast(interaction, 80)
+        return interaction
+
+    cancelled = asyncio.run(cancel())
+    assert "Nothing was sent" in _texts(cancelled)
+    assert resumed.pending.get("80")["status"] == "cancelled"
+
+    inflight = PendingBroadcasts(settings.broadcast_pending_path)
+    inflight.create(message_id="81", channel_id=CHANNEL, guild_id=GUILD, poster_id=POSTER)
+    assert inflight.claim_send("81", POSTER) == "ok"
+    restarted = BroadcastBot(settings)
+    restarted.fetch_user = fetch_user
+    assert restarted.pending.get("81")["status"] == "interrupted"
+    assert any(record["status"] == "interrupted" for record in _records(settings.broadcast_log_path))
+
+    async def confirm():
+        interaction = Interaction(POSTER)
+        await restarted.confirm_broadcast(interaction, 81)
+        return interaction
+
+    blocked = asyncio.run(confirm())
+    assert "not resumed" in _texts(blocked).lower()
+
+
+def test_a_logged_message_is_not_previewed_again(tmp_path):
+    settings = _settings(tmp_path)
+    log = BroadcastLog(settings.broadcast_log_path)
+    log.write(
+        {
+            "timestamp": "2026-12-18T00:00:00Z",
+            "poster_id": POSTER,
+            "message_id": "90",
+            "channel_id": CHANNEL,
+            "guild_id": GUILD,
+            "mode": "test",
+            "status": "sent",
+            "recipient_count": 1,
+            "delivered": 1,
+            "failed": [],
+            "cancelled": False,
+        }
+    )
+    bot = BroadcastBot(settings)
+    poster = Author(POSTER)
+
+    async def run():
+        await bot.on_message(SourceMessage(poster, message_id=90))
+
+    asyncio.run(run())
+    assert poster.sent == []
+
+
+def test_broadcast_runtime_is_isolated_and_requests_the_member_intent(tmp_path, monkeypatch):
+    def boom(*args, **kwargs):
+        raise AssertionError("profitbuddy, affiliate, or the allowlist was constructed")
+
+    monkeypatch.setattr("bot.__main__.AllowlistStore", boom)
+    monkeypatch.setattr("bot.__main__.ProfitBuddyClient", boom)
+    monkeypatch.setattr("bot.__main__.Assistant", boom)
+    monkeypatch.setattr("bot.__main__.ProfitBuddyBot", boom)
+    monkeypatch.setattr("bot.__main__.AffiliateBot", boom)
+    settings = load_settings(
+        {
+            "BOT_MODE": "broadcast",
+            "DISCORD_BOT_TOKEN": "test-discord-token",
+            "PROFITBUDDY_API_KEY": "test-api-key",
+            "ANTHROPIC_API_KEY": "test-anthropic-key",
+            "CURRENT_CREATORS_PATH": "/tmp/creators.json",
+            "BROADCAST_LOG_PATH": str(tmp_path / "broadcast_log.jsonl"),
+            "BROADCAST_PENDING_PATH": str(tmp_path / "broadcast_pending.json"),
+        }
+    )
+    from bot.__main__ import build_runtime
+
+    bot = build_runtime(settings)
+    assert isinstance(bot, BroadcastBot)
+    assert [command for command in getattr(bot, "tree", SimpleNamespace(get_commands=lambda: [])) .get_commands()] == []
+    intents = build_broadcast_intents()
+    assert intents.guilds is True
+    assert intents.guild_messages is True
+    assert intents.message_content is True
+    assert intents.members is True
+    assert intents.presences is False
+    assert intents.dm_messages is False
+    assert bot.intents.members is True
+    profitbuddy = build_intents()
+    affiliate = build_affiliate_intents()
+    assert profitbuddy.members is False
+    assert profitbuddy.presences is False
+    assert profitbuddy.message_content is True
+    assert affiliate.members is False
+    permissions = discord.Permissions(
+        view_channel=True,
+        send_messages=True,
+        embed_links=True,
+        attach_files=True,
+        read_message_history=True,
+    )
+    assert permissions.value == BROADCAST_BOT_PERMISSIONS == 117760
+    assert permissions.administrator is False
+    assert permissions.manage_messages is False
+    assert BROADCAST_OAUTH_SCOPES == ("bot",)
+
+    async def hook():
+        await bot.setup_hook()
+
+    asyncio.run(hook())
+    patterns = [pattern.pattern for pattern in bot._connection._view_store._dynamic_items]
+    assert any("bc:send" in pattern for pattern in patterns)
+    assert any("bc:cancel" in pattern for pattern in patterns)

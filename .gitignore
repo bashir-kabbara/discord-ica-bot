@@ -7,5 +7,7 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 audit.jsonl
+broadcast_log.jsonl
+broadcast_pending.json
 current_creators.json
 *.log
