@@ -67,6 +67,8 @@ class Settings:
     broadcast_log_path: str = ""
     broadcast_log_channel_id: str | None = None
     broadcast_pending_path: str = ""
+    broadcast_optins_path: str = ""
+    broadcast_optin_channel_id: str | None = None
     clickup_api_token: str | None = None
     clickup_report_list_id: str | None = None
     report_channel_id: str | None = None
@@ -268,6 +270,15 @@ def resolve_broadcast_pending_path(env: dict[str, str], log_path: str) -> str:
     return os.path.join(directory, name) if directory else name
 
 
+def resolve_broadcast_optins_path(env: dict[str, str], log_path: str) -> str:
+    raw = (env.get("BROADCAST_OPTINS_PATH") or "").strip()
+    if raw:
+        return raw
+    directory = os.path.dirname(log_path)
+    name = "broadcast_optins.json"
+    return os.path.join(directory, name) if directory else name
+
+
 def load_settings(environ: dict[str, str] | None = None) -> Settings:
     env = os.environ if environ is None else environ
     mode = _bot_mode(env)
@@ -349,6 +360,8 @@ def _load_broadcast_settings(env: dict[str, str]) -> Settings:
         broadcast_log_path=log_path,
         broadcast_log_channel_id=_optional_snowflake(env, "BROADCAST_LOG_CHANNEL_ID"),
         broadcast_pending_path=resolve_broadcast_pending_path(env, log_path),
+        broadcast_optins_path=resolve_broadcast_optins_path(env, log_path),
+        broadcast_optin_channel_id=_optional_snowflake(env, "BROADCAST_OPTIN_CHANNEL_ID"),
     )
 
 

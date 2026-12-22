@@ -22,6 +22,7 @@ from bot.config import (
     load_dotenv,
     load_settings,
     resolve_broadcast_log_path,
+    resolve_broadcast_optins_path,
     resolve_broadcast_pending_path,
 )
 
@@ -235,6 +236,8 @@ def test_broadcast_mode_is_a_separate_config():
     assert settings.broadcast_batch_jitter_seconds == DEFAULT_BROADCAST_BATCH_JITTER_SECONDS == 30.0
     assert settings.broadcast_log_path == "logs/broadcast_log.jsonl"
     assert settings.broadcast_pending_path == "logs/broadcast_pending.json"
+    assert settings.broadcast_optins_path == "logs/broadcast_optins.json"
+    assert settings.broadcast_optin_channel_id is None
     assert settings.broadcast_log_channel_id is None
 
     live = load_settings(
@@ -253,6 +256,8 @@ def test_broadcast_mode_is_a_separate_config():
             "BROADCAST_LOG_CHANNEL_ID": "55",
             "BROADCAST_LOG_PATH": "custom.jsonl",
             "BROADCAST_PENDING_PATH": "custom-pending.json",
+            "BROADCAST_OPTINS_PATH": "custom-optins.json",
+            "BROADCAST_OPTIN_CHANNEL_ID": "66",
         }
     )
     assert live.broadcast_test_mode is False
@@ -265,6 +270,8 @@ def test_broadcast_mode_is_a_separate_config():
     assert live.channel_id == ""
     assert live.broadcast_log_channel_id == "55"
     assert live.broadcast_pending_path == "custom-pending.json"
+    assert live.broadcast_optins_path == "custom-optins.json"
+    assert live.broadcast_optin_channel_id == "66"
 
     from_guild = load_settings(
         {
@@ -307,6 +314,16 @@ def test_broadcast_mode_is_a_separate_config():
     with pytest.raises(ConfigError) as missing_token:
         load_settings({"BOT_MODE": "broadcast", "BROADCAST_LOG_PATH": "custom.jsonl"})
     assert "DISCORD_BOT_TOKEN" in str(missing_token.value)
+    with pytest.raises(ConfigError) as bad_optin_channel:
+        load_settings(
+            {
+                "BOT_MODE": "broadcast",
+                "DISCORD_BOT_TOKEN": "test-discord-token",
+                "BROADCAST_OPTIN_CHANNEL_ID": "alerts",
+                "BROADCAST_LOG_PATH": "custom.jsonl",
+            }
+        )
+    assert "BROADCAST_OPTIN_CHANNEL_ID" in str(bad_optin_channel.value)
 
 
 def test_other_modes_ignore_broadcast_settings():
@@ -341,6 +358,9 @@ def test_broadcast_log_path_defaults(tmp_path):
     assert resolve_broadcast_pending_path({}, "logs/broadcast_log.jsonl") == "logs/broadcast_pending.json"
     assert resolve_broadcast_pending_path({}, "broadcast_log.jsonl") == "broadcast_pending.json"
     assert resolve_broadcast_pending_path({"BROADCAST_PENDING_PATH": "pending.json"}, "logs/x.jsonl") == "pending.json"
+    assert resolve_broadcast_optins_path({}, "logs/broadcast_log.jsonl") == "logs/broadcast_optins.json"
+    assert resolve_broadcast_optins_path({}, "broadcast_log.jsonl") == "broadcast_optins.json"
+    assert resolve_broadcast_optins_path({"BROADCAST_OPTINS_PATH": "optins.json"}, "logs/x.jsonl") == "optins.json"
 
 
 def test_dotenv_does_not_override_real_environment(tmp_path):

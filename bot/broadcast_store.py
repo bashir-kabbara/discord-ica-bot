@@ -1,8 +1,9 @@
-"""Pending broadcast previews and the JSONL broadcast log.
+"""Pending broadcast previews, the JSONL broadcast log, and DM alert opt-ins.
 
 A preview is claimed on disk before any DM goes out. A second Send sees
 status "sending" or "sent" and does not deliver again. A restart turns an
-in-flight send into "interrupted" instead of resuming it.
+in-flight send into "interrupted" instead of resuming it. Opt-in records
+are rewritten atomically so a redeploy keeps the same list.
 """
 
 from __future__ import annotations
@@ -244,5 +245,89 @@ class PendingBroadcasts:
 
     def _flush_locked(self) -> None:
         payload = {"version": 1, "items": self._items}
+        text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        atomic_write(self.path, text)
+
+
+class OptInStore:
+    """Members who asked for broadcast DMs. Survives a process restart."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self._lock = threading.Lock()
+        self._users: dict[str, dict] = {}
+        self._load()
+
+    def is_opted_in(self, user_id) -> bool:
+        with self._lock:
+            return str(user_id) in self._users
+
+    def ids(self) -> frozenset[str]:
+        with self._lock:
+            return frozenset(self._users)
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._users)
+
+    def records(self) -> tuple[dict, ...]:
+        with self._lock:
+            rows = [dict(item) for item in self._users.values()]
+        rows.sort(key=lambda item: str(item.get("user_id") or ""))
+        return tuple(rows)
+
+    def opt_in(self, user_id) -> bool:
+        """Save the member. True when they were not already opted in."""
+        key = str(user_id)
+        if not key:
+            return False
+        with self._lock:
+            if key in self._users:
+                return False
+            self._users[key] = {"user_id": key, "opted_in_at": utc_now()}
+            self._flush_locked()
+            return True
+
+    def opt_out(self, user_id) -> bool:
+        """Remove the member. True when they had been opted in."""
+        key = str(user_id)
+        with self._lock:
+            if key not in self._users:
+                return False
+            del self._users[key]
+            self._flush_locked()
+            return True
+
+    def _load(self) -> None:
+        try:
+            with open(self.path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except FileNotFoundError:
+            self._users = {}
+            return
+        except (OSError, json.JSONDecodeError):
+            logger.error("broadcast opt-in store at %s is unreadable; treating it as empty", self.path)
+            self._users = {}
+            return
+        users = data.get("users") if isinstance(data, dict) else None
+        if not isinstance(users, dict):
+            logger.error("broadcast opt-in store at %s has no users; treating it as empty", self.path)
+            self._users = {}
+            return
+        cleaned: dict[str, dict] = {}
+        for raw_id, item in users.items():
+            user_id = str(raw_id or "")
+            if isinstance(item, dict) and item.get("user_id"):
+                user_id = str(item.get("user_id"))
+            if not user_id.isdigit():
+                continue
+            record = {"user_id": user_id, "opted_in_at": ""}
+            if isinstance(item, dict):
+                record["opted_in_at"] = str(item.get("opted_in_at") or "")
+            cleaned[user_id] = record
+        self._users = cleaned
+
+    def _flush_locked(self) -> None:
+        payload = {"version": 1, "users": self._users}
         text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
         atomic_write(self.path, text)

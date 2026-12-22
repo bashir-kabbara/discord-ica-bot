@@ -2,6 +2,7 @@
 
 Test mode never consults the guild member list. The only ids that can be
 DMed are BROADCAST_TEST_RECIPIENT_IDS, checked again at the send site.
+Live mode DMs only members who opted in, and never the poster.
 """
 
 from __future__ import annotations
@@ -19,6 +20,11 @@ from bot.presentation import AFFILIATE_AMBER, AFFILIATE_GOLD, AFFILIATE_RED
 BROADCAST_BOT_NAME = "ICA Broadcast Bot"
 BROADCAST_AUTHOR = "ICA Broadcast Bot"
 BROADCAST_FOOTER = "ICA Broadcast Bot \u2022 Inner Circle Academy"
+BROADCAST_OPT_OUT_NOTE = "Opt out anytime with the DM Alerts button in the server."
+BROADCAST_DM_FOOTER = f"{BROADCAST_FOOTER} \u2022 {BROADCAST_OPT_OUT_NOTE}"
+OPTIN_BUTTON_ID = "bc:optin"
+OPTOUT_BUTTON_ID = "bc:optout"
+OPTIN_PANEL_TITLE = "DM alerts"
 BROADCAST_GOLD = AFFILIATE_GOLD
 BROADCAST_AMBER = AFFILIATE_AMBER
 BROADCAST_RED = AFFILIATE_RED
@@ -45,6 +51,18 @@ SOURCE_UNAVAILABLE = (
     "I couldn't read the original message, so nothing was sent. Press Send to try again."
 )
 NOBODY_TO_SEND = "Nobody to send this to, so nothing was sent."
+NOBODY_OPTED_IN = (
+    "Nobody is opted in to DM alerts, so nothing was sent. "
+    "Creators can opt in with the DM Alerts button."
+)
+OPTIN_DM_CLOSED = (
+    "Your DMs are closed. Enable direct messages from server members in Privacy Settings, "
+    "then press Opt in to DM Alerts again."
+)
+OPTIN_CONFIRMATION = (
+    "You're opted in to ICA DM alerts. You'll get a DM when a new content breakdown is sent. "
+    "You can opt out anytime with the DM Alerts button in the server."
+)
 PREVIEW_DM_FAILED = (
     "I couldn't send you a private preview, so nothing was sent. "
     "Allow DMs from server members, then post the breakdown again."
@@ -168,10 +186,14 @@ def plan_recipients(
     members: list[MemberRecord] | None,
     excluded_role_ids,
     bot_user_id: str | None = None,
+    opted_in_ids=None,
+    exclude_user_ids=(),
 ) -> RecipientPlan:
     """Who will be DMed.
 
     In test mode the member list is ignored. Passing members does not add anyone.
+    Live mode keeps a member only when they are in opted_in_ids.
+    A missing opt-in list sends to nobody.
     """
     if test_mode:
         recipients = []
@@ -184,12 +206,16 @@ def plan_recipients(
             recipients.append(Recipient(user_id, user_id, ""))
         return RecipientPlan("test", tuple(recipients))
 
+    opted = {str(item) for item in (opted_in_ids or ())}
+    blocked = {str(item) for item in exclude_user_ids if str(item)}
     kept: list[Recipient] = []
     seen: set[str] = set()
     for member in members or ():
         if exclusion_reason(member, excluded_role_ids, bot_user_id=bot_user_id):
             continue
-        if member.user_id in seen:
+        if member.user_id in blocked or member.user_id in seen:
+            continue
+        if member.user_id not in opted:
             continue
         seen.add(member.user_id)
         kept.append(Recipient(member.user_id, member.display_name, member.username))
@@ -206,10 +232,35 @@ def enforce_test_recipients(plan: RecipientPlan, *, test_mode: bool, test_recipi
     return RecipientPlan("test", kept)
 
 
-def allowed_to_dm(user_id: str, *, test_mode: bool, test_recipient_ids) -> bool:
-    if not test_mode:
+def allowed_to_dm(
+    user_id: str,
+    *,
+    test_mode: bool,
+    test_recipient_ids,
+    opted_in_ids=None,
+    poster_id: str | None = None,
+) -> bool:
+    """Last gate before a DM. Live mode refuses anyone who has not opted in."""
+    if test_mode:
+        return str(user_id) in {str(item) for item in test_recipient_ids}
+    if poster_id and str(user_id) == str(poster_id):
+        return False
+    if opted_in_ids is None:
+        return False
+    return str(user_id) in {str(item) for item in opted_in_ids}
+
+
+def can_manage_broadcast(*, user_id: str, poster_ids, manage_guild: bool) -> bool:
+    if str(user_id) in {str(item) for item in poster_ids}:
         return True
-    return str(user_id) in {str(item) for item in test_recipient_ids}
+    return bool(manage_guild)
+
+
+def message_mentions_everyone(message) -> bool:
+    if bool(getattr(message, "mention_everyone", False)):
+        return True
+    content = str(getattr(message, "content", "") or "")
+    return "@everyone" in content or "@here" in content
 
 
 def member_list_is_complete(fetched_count: int, expected_count: int | None) -> bool:
@@ -464,10 +515,11 @@ def _brand(
     *,
     thumbnail: bool = True,
     footer: bool = True,
+    footer_text: str | None = None,
 ) -> discord.Embed:
     """Author icon plus avatar thumbnail, matching the affiliate replies."""
     if footer:
-        embed.set_footer(text=BROADCAST_FOOTER)
+        embed.set_footer(text=footer_text or BROADCAST_FOOTER)
     if avatar_url:
         embed.set_author(name=BROADCAST_AUTHOR, icon_url=avatar_url)
         if thumbnail:
@@ -517,8 +569,12 @@ def attachment_url(filename: str) -> str:
     return f"attachment://{filename}"
 
 
-def audience_sentence(count: int) -> str:
+def audience_sentence(count: int, *, opted_in: bool = False) -> str:
     noun = "creator" if count == 1 else "creators"
+    if opted_in:
+        if count == 0:
+            return "Will be sent to 0 opted-in creators. Nobody has opted in to DM alerts."
+        return f"Will be sent to {count} opted-in {noun}."
     return f"Will be sent to {count} {noun}."
 
 
@@ -603,7 +659,7 @@ def compose_preview_embeds(
         count_line = list_error
         lines: list[str] = []
     else:
-        count_line = audience_sentence(len(people))
+        count_line = audience_sentence(len(people), opted_in=not test_mode)
         lines = [recipient_line(recipient) for recipient in people] if expanded else []
     header = (
         "Nothing is delivered until you press **Send**. Cancel discards this preview.\n\n"
@@ -637,6 +693,7 @@ def compose_broadcast_embeds(
     banner_filename: str | None = None,
     thumbnail: bool = True,
     footer: bool = True,
+    footer_text: str | None = None,
 ) -> list[discord.Embed]:
     """Content embed plus one extra embed per additional image.
 
@@ -671,7 +728,15 @@ def compose_broadcast_embeds(
             embed.set_image(url=attachment_url(images[0].filename))
         elif banner_filename:
             embed.set_image(url=attachment_url(banner_filename))
-        embeds.append(_brand(embed, avatar_url, thumbnail=thumbnail, footer=footer))
+        embeds.append(
+            _brand(
+                embed,
+                avatar_url,
+                thumbnail=thumbnail,
+                footer=footer,
+                footer_text=footer_text,
+            )
+        )
         extra_images = images[1:]
     else:
         extra_images = images
@@ -725,6 +790,7 @@ def plan_outbound_messages(
     avatar_url: str | None = None,
     banner: FilePayload | None = None,
     banner_place: str = "none",
+    recipient_dm: bool = False,
 ) -> list[OutboundBatch]:
     """Split files into Discord's 10-per-message limit. Image URLs stay with their files.
 
@@ -765,6 +831,7 @@ def plan_outbound_messages(
             banner_filename=content_banner if index == 0 else None,
             thumbnail=not light,
             footer=not light,
+            footer_text=BROADCAST_DM_FOOTER if recipient_dm and not light else None,
         )
         if index == 0:
             embeds = fit_embeds(prefix, content)
@@ -819,6 +886,39 @@ def compose_report_embed(
         name = "Didn't receive it" if len(chunks) == 1 else f"Didn't receive it ({index})"
         embed.add_field(name=name, value=chunk, inline=False)
     return _brand(embed, avatar_url)
+
+
+def optin_panel_embed(*, avatar_url: str | None = None, banner_filename: str | None = None) -> discord.Embed:
+    embed = discord.Embed(
+        title=OPTIN_PANEL_TITLE,
+        description=(
+            "Press **Opt in to DM Alerts** to get a DM when a new content breakdown is sent. "
+            "The confirmation DM opens the chat with this bot.\n\n"
+            "Press **Opt out** anytime to stop these DMs. "
+            "People who do not opt in still see the post in the channel."
+        ),
+        color=BROADCAST_GOLD,
+    )
+    if banner_filename:
+        embed.set_image(url=attachment_url(banner_filename))
+    return _brand(embed, avatar_url)
+
+
+def optin_summary_lines(records, names: dict[str, str] | None = None, *, limit: int = 25) -> str:
+    names = names or {}
+    rows = list(records)
+    if not rows:
+        return "Nobody is opted in to DM alerts."
+    shown = []
+    for item in rows[:limit]:
+        user_id = str(item.get("user_id") or "")
+        label = names.get(user_id) or user_id
+        shown.append(f"• {label}")
+    extra = len(rows) - len(shown)
+    text = "\n".join(shown)
+    if extra > 0:
+        text += f"\n… and {extra} more"
+    return text
 
 
 def notice_embed(title: str, description: str, *, tone: str = "info", avatar_url: str | None = None) -> discord.Embed:

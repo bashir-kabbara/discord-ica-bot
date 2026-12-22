@@ -45,15 +45,21 @@ from bot.broadcast import (
     safe_filename,
     send_with_retries,
     should_preview,
+    BROADCAST_DM_FOOTER,
+    OPTIN_DM_CLOSED,
+    can_manage_broadcast,
+    message_mentions_everyone,
+    optin_panel_embed,
 )
 from bot.broadcast_app import (
     BROADCAST_BOT_PERMISSIONS,
     BROADCAST_OAUTH_SCOPES,
     BroadcastBot,
+    BroadcastOptInView,
     BroadcastPreviewView,
     build_broadcast_intents,
 )
-from bot.broadcast_store import BroadcastLog, PendingBroadcasts
+from bot.broadcast_store import BroadcastLog, OptInStore, PendingBroadcasts
 from bot.config import BOT_MODE_BROADCAST, Settings, load_settings
 from bot.discord_app import build_intents
 
@@ -87,6 +93,7 @@ def _settings(tmp_path, **overrides):
         broadcast_batch_jitter_seconds=0,
         broadcast_log_path=str(tmp_path / "broadcast_log.jsonl"),
         broadcast_pending_path=str(tmp_path / "broadcast_pending.json"),
+        broadcast_optins_path=str(tmp_path / "broadcast_optins.json"),
     )
     values.update(overrides)
     return Settings(**values)
@@ -336,8 +343,19 @@ def test_test_mode_never_adds_guild_members_and_live_mode_skips_managing_roles()
         test_recipient_ids=(POSTER,),
         members=members,
         excluded_role_ids=(CREATOR_MANAGER, CONTENT_MANAGER),
+        opted_in_ids=(POSTER, LUKE, "3", "4", "5", "6"),
+        exclude_user_ids=(POSTER,),
     )
-    assert [item.user_id for item in live.recipients] == [POSTER, "6"]
+    assert [item.user_id for item in live.recipients] == ["6"]
+    not_opted = plan_recipients(
+        test_mode=False,
+        test_recipient_ids=(POSTER,),
+        members=members,
+        excluded_role_ids=(CREATOR_MANAGER, CONTENT_MANAGER),
+        opted_in_ids=(),
+        exclude_user_ids=(POSTER,),
+    )
+    assert not_opted.recipients == ()
 
     test_plan = plan_recipients(
         test_mode=True,
@@ -347,13 +365,20 @@ def test_test_mode_never_adds_guild_members_and_live_mode_skips_managing_roles()
     )
     assert [item.user_id for item in test_plan.recipients] == [POSTER]
     poisoned = enforce_test_recipients(
-        RecipientPlan("live", live.recipients + (Recipient("999", "Stranger", "stranger"),)),
+        RecipientPlan(
+            "live",
+            (Recipient(POSTER, "Bachir", "scalingpartner_86538"), Recipient("999", "Stranger", "stranger")),
+        ),
         test_mode=True,
         test_recipient_ids=(POSTER,),
     )
     assert [item.user_id for item in poisoned.recipients] == [POSTER]
     assert allowed_to_dm("999", test_mode=True, test_recipient_ids=(POSTER,)) is False
     assert allowed_to_dm(POSTER, test_mode=True, test_recipient_ids=(POSTER,)) is True
+    assert allowed_to_dm("6", test_mode=False, test_recipient_ids=(), opted_in_ids=("6",), poster_id=POSTER) is True
+    assert allowed_to_dm("7", test_mode=False, test_recipient_ids=(), opted_in_ids=("6",), poster_id=POSTER) is False
+    assert allowed_to_dm(POSTER, test_mode=False, test_recipient_ids=(), opted_in_ids=(POSTER,), poster_id=POSTER) is False
+    assert allowed_to_dm("6", test_mode=False, test_recipient_ids=()) is False
     assert member_list_is_complete(2, 2)
     assert not member_list_is_complete(1, 2)
     assert not member_list_is_complete(0, None)
@@ -404,15 +429,18 @@ def test_content_embed_keeps_links_attachments_and_the_jump_url():
     assert POSTER not in shown.description
     live_preview = compose_preview_embeds(test_mode=False, recipients=(), expanded=False)[0]
     assert "TEST MODE" not in live_preview.description
-    assert live_preview.description.count("Will be sent to 0 creators.") == 1
+    assert live_preview.description.count("Will be sent to 0 opted-in creators.") == 1
+    assert "Nobody has opted in to DM alerts." in live_preview.description
     crowd = tuple(Recipient(str(9000 + index), f"Creator {index}", f"user{index}") for index in range(5))
     pages = compose_preview_embeds(test_mode=False, recipients=crowd, expanded=True, description_limit=180)
     assert len(pages) > 1
     listed = "\n".join(page.description or "" for page in pages)
-    assert "Will be sent to 5 creators." in pages[0].description
+    assert "Will be sent to 5 opted-in creators." in pages[0].description
     assert "Creator 0 (@user0)" in listed
     assert "9000" not in listed
     assert audience_sentence(87) == "Will be sent to 87 creators."
+    assert audience_sentence(87, opted_in=True) == "Will be sent to 87 opted-in creators."
+    assert audience_sentence(1, opted_in=True) == "Will be sent to 1 opted-in creator."
     assert hidden.color.value == BROADCAST_GOLD
     assert not pages[1].footer.text
     branded = compose_preview_embeds(
@@ -790,7 +818,7 @@ def test_send_reuploads_attachments_and_links_back(tmp_path):
     video.fp.seek(0)
     assert video.fp.read() == b"video-bytes"
     assert embed.author.name == "ICA Broadcast Bot"
-    assert embed.footer.text == BROADCAST_FOOTER
+    assert "Opt out anytime" in (embed.footer.text or "")
     assert "TEST MODE" not in embed.description
     assert "TEST MODE" in _texts(interaction)
     record = _records(bot.log.path)[-1]
@@ -857,6 +885,8 @@ def test_live_mode_excludes_managers_bots_and_bot_roles(tmp_path):
 
     guild.chunk = chunk
     bot.get_guild = lambda guild_id: guild
+    for user_id in (POSTER, LUKE, "3", "4", "5", "6", "7"):
+        bot.optins.opt_in(user_id)
     fetched = []
 
     async def fetch_user(user_id):
@@ -872,14 +902,14 @@ def test_live_mode_excludes_managers_bots_and_bot_roles(tmp_path):
         return interaction
 
     asyncio.run(run())
-    assert fetched == [POSTER, "6"]
+    assert fetched == ["6"]
     preview = bot._sources["15"].author.sent[0]["embeds"][0].description
     assert "TEST MODE" not in preview
-    assert "Will be sent to 2 creators." in preview
+    assert "Will be sent to 1 opted-in creator." in preview
     record = _records(bot.log.path)[-1]
     assert record["mode"] == "live"
-    assert record["delivered"] == 2
-    assert record["recipient_count"] == 2
+    assert record["delivered"] == 1
+    assert record["recipient_count"] == 1
 
 
 def test_member_list_failure_sends_nothing_and_can_be_retried(tmp_path):
@@ -895,6 +925,8 @@ def test_member_list_failure_sends_nothing_and_can_be_retried(tmp_path):
 
     guild.chunk = chunk
     bot.get_guild = lambda guild_id: guild
+    bot.optins.opt_in(POSTER)
+    bot.optins.opt_in("6")
     fetched = []
 
     async def fetch_user(user_id):
@@ -920,7 +952,7 @@ def test_member_list_failure_sends_nothing_and_can_be_retried(tmp_path):
     assert "server members" in preview.lower()
     assert "server members" in _texts(first).lower()
     assert "nothing was sent" in _texts(first).lower()
-    assert fetched == [POSTER, "6"]
+    assert fetched == ["6"]
     assert _records(bot.log.path)[0]["status"] == "not_sent"
     assert _records(bot.log.path)[-1]["status"] == "sent"
 
@@ -933,6 +965,7 @@ def test_member_list_failure_sends_nothing_and_can_be_retried(tmp_path):
     short.chunk = chunk_ok
     incomplete.get_guild = lambda guild_id: short
     incomplete.fetch_user = fetch_user
+    incomplete.optins.opt_in("6")
 
     async def run_short():
         await incomplete.on_message(SourceMessage(Author(POSTER), message_id=5))
@@ -1249,7 +1282,7 @@ def test_broadcast_runtime_is_isolated_and_requests_the_member_intent(tmp_path, 
 
     bot = build_runtime(settings)
     assert isinstance(bot, BroadcastBot)
-    assert [command for command in getattr(bot, "tree", SimpleNamespace(get_commands=lambda: [])) .get_commands()] == []
+    assert sorted(command.name for command in bot.tree.get_commands()) == ["broadcast-optins", "broadcast-panel"]
     intents = build_broadcast_intents()
     assert intents.guilds is True
     assert intents.guild_messages is True
@@ -1267,14 +1300,15 @@ def test_broadcast_runtime_is_isolated_and_requests_the_member_intent(tmp_path, 
     permissions = discord.Permissions(
         view_channel=True,
         send_messages=True,
+        manage_messages=True,
         embed_links=True,
         attach_files=True,
         read_message_history=True,
     )
-    assert permissions.value == BROADCAST_BOT_PERMISSIONS == 117760
+    assert permissions.value == BROADCAST_BOT_PERMISSIONS == 125952
     assert permissions.administrator is False
-    assert permissions.manage_messages is False
-    assert BROADCAST_OAUTH_SCOPES == ("bot",)
+    assert permissions.manage_messages is True
+    assert BROADCAST_OAUTH_SCOPES == ("bot", "applications.commands")
 
     async def hook():
         await bot.setup_hook()
@@ -1284,6 +1318,8 @@ def test_broadcast_runtime_is_isolated_and_requests_the_member_intent(tmp_path, 
     assert any("bc:send" in pattern for pattern in patterns)
     assert any("bc:cancel" in pattern for pattern in patterns)
     assert any("bc:people" in pattern for pattern in patterns)
+    assert any(pattern == "bc:optin" or "bc:optin" in pattern for pattern in patterns)
+    assert any(pattern == "bc:optout" or "bc:optout" in pattern for pattern in patterns)
 
 
 def _http(status, code):
@@ -1400,3 +1436,253 @@ def test_circuit_breaker_stops_and_the_report_is_a_fresh_dm(tmp_path):
     assert "Delivered to 1" in report
     assert interaction.followup.messages
     assert all("340002" not in (item.get("embed").description or "") for item in interaction.followup.messages if item.get("embed"))
+
+
+def _guild_interaction(user_id, *, manage_guild=False):
+    interaction = Interaction(user_id, guild=SimpleNamespace(id=int(GUILD)))
+    interaction.user.guild_permissions = SimpleNamespace(manage_guild=manage_guild)
+    interaction.guild_id = int(GUILD)
+    return interaction
+
+
+def test_opt_in_store_survives_a_restart(tmp_path):
+    path = tmp_path / "broadcast_optins.json"
+    store = OptInStore(str(path))
+    assert store.opt_in("42") is True
+    assert store.opt_in("42") is False
+    assert store.is_opted_in("42")
+    restored = OptInStore(str(path))
+    assert restored.ids() == frozenset({"42"})
+    assert restored.opt_out("42") is True
+    assert OptInStore(str(path)).count() == 0
+    assert path.read_text(encoding="utf-8").startswith("{")
+
+
+def test_opt_in_and_opt_out_buttons_and_closed_dms(tmp_path):
+    bot = _bot(tmp_path)
+    view = BroadcastOptInView()
+    assert view.timeout is None
+    assert [child.item.label for child in view.children] == ["Opt in to DM Alerts", "Opt out"]
+    assert [child.item.style for child in view.children] == [
+        discord.ButtonStyle.success,
+        discord.ButtonStyle.secondary,
+    ]
+    assert [child.custom_id for child in view.children] == ["bc:optin", "bc:optout"]
+    panel = optin_panel_embed(banner_filename="broadcast_banner.jpg")
+    assert panel.title == "DM alerts"
+    assert panel.image.url == "attachment://broadcast_banner.jpg"
+    assert panel.color.value == BROADCAST_GOLD
+
+    member = _guild_interaction("42")
+
+    async def run():
+        await bot.opt_in_alerts(member)
+        again = _guild_interaction("42")
+        await bot.opt_in_alerts(again)
+        closed = _guild_interaction("77")
+
+        async def closed_send(**kwargs):
+            raise _forbidden()
+
+        closed.user.send = closed_send
+        await bot.opt_in_alerts(closed)
+        outsider = Interaction("88")
+        await bot.opt_in_alerts(outsider)
+        leave = _guild_interaction("42")
+        await bot.opt_out_alerts(leave)
+        missing = _guild_interaction("42")
+        await bot.opt_out_alerts(missing)
+        return closed, outsider, leave, missing
+
+    closed, outsider, leave, missing = asyncio.run(run())
+    assert bot.optins.is_opted_in("42") is False
+    assert bot.optins.is_opted_in("77") is False
+    assert "opted in" in member.user.sent[0]["content"].lower()
+    assert "Opted in" in _texts(member) or "opted in" in _texts(member).lower()
+    assert OPTIN_DM_CLOSED in _texts(closed)
+    assert "Privacy Settings" in _texts(closed)
+    assert "only for this server" in _texts(outsider).lower()
+    assert "opted out" in _texts(leave).lower()
+    assert "weren't opted in" in _texts(missing).lower()
+    restarted = OptInStore(bot.optins.path)
+    assert restarted.count() == 0
+
+
+def test_live_broadcast_dms_only_opted_in_members_still_in_the_server(tmp_path):
+    bot = _bot(tmp_path, broadcast_test_mode=False)
+    members = [
+        _member(POSTER, "Bachir", "scalingpartner_86538"),
+        _member("6", "Casey", "casey"),
+        _member("8", "Riley", "riley"),
+    ]
+    guild = SimpleNamespace(id=int(GUILD), members=members, member_count=len(members))
+
+    async def chunk():
+        return members
+
+    guild.chunk = chunk
+    bot.get_guild = lambda guild_id: guild
+    bot.optins.opt_in("6")
+    bot.optins.opt_in("99")  # opted in, but no longer in the server
+    fetched = []
+    delivered = []
+    channel_posts = []
+
+    async def fetch_user(user_id):
+        fetched.append(str(user_id))
+        user = DmUser(user_id, "Casey", "casey")
+        delivered.append(user)
+        return user
+
+    bot.fetch_user = fetch_user
+    source = SourceMessage(Author(POSTER), content="@everyone " + LOOM, message_id=21)
+    source.mention_everyone = True
+
+    async def channel_send(**kwargs):
+        channel_posts.append(kwargs)
+
+    source.channel.send = channel_send
+
+    async def run():
+        await bot.on_message(source)
+        interaction = Interaction(POSTER)
+        await bot.confirm_broadcast(interaction, 21)
+        return interaction
+
+    interaction = asyncio.run(run())
+    preview = source.author.sent[0]["embeds"][0].description
+    assert "Will be sent to 1 opted-in creator." in preview
+    assert fetched == ["6"]
+    assert "8" not in fetched
+    assert POSTER not in fetched
+    assert "99" not in fetched
+    assert channel_posts == []
+    assert message_mentions_everyone(source) is True
+    assert "Sending to 1 opted-in creator." in _texts(interaction)
+    assert delivered[0].sent[0]["embeds"][0].footer.text == BROADCAST_DM_FOOTER
+    record = _records(bot.log.path)[-1]
+    assert record["recipient_count"] == 1
+    assert record["delivered"] == 1
+
+
+def test_zero_opted_in_does_not_start_a_broadcast(tmp_path):
+    bot = _bot(tmp_path, broadcast_test_mode=False)
+    members = [_member(POSTER, "Bachir", "scalingpartner_86538"), _member("6", "Casey", "casey")]
+    guild = SimpleNamespace(id=int(GUILD), members=members, member_count=len(members))
+
+    async def chunk():
+        return members
+
+    guild.chunk = chunk
+    bot.get_guild = lambda guild_id: guild
+    fetched = []
+
+    async def fetch_user(user_id):
+        fetched.append(str(user_id))
+        return DmUser(user_id, "Casey", "casey")
+
+    bot.fetch_user = fetch_user
+
+    async def run():
+        await bot.on_message(SourceMessage(Author(POSTER), message_id=22))
+        interaction = Interaction(POSTER)
+        await bot.confirm_broadcast(interaction, 22)
+        return interaction
+
+    interaction = asyncio.run(run())
+    preview = bot._sources["22"].author.sent[0]["embeds"][0].description
+    assert "Will be sent to 0 opted-in creators." in preview
+    assert "Nobody has opted in to DM alerts." in preview
+    assert fetched == []
+    assert "Nobody is opted in to DM alerts" in _texts(interaction)
+    assert "nothing was sent" in _texts(interaction).lower()
+    assert bot.pending.get("22")["status"] == "pending"
+    assert _records(bot.log.path)[-1]["status"] == "not_sent"
+
+
+def test_admin_commands_post_the_panel_and_count_opt_ins(tmp_path):
+    bot = _bot(tmp_path, broadcast_optin_channel_id=CHANNEL)
+    bot._connection.user = SimpleNamespace(id=1)
+    bot.optins.opt_in("6")
+    bot.get_user = lambda user_id: SimpleNamespace(id=user_id, display_name="Casey", name="casey") if int(user_id) == 6 else None
+    channel = SimpleNamespace(id=int(CHANNEL), sent=[], pins_list=[])
+
+    async def send(**kwargs):
+        message = SimpleNamespace(
+            id=90,
+            author=SimpleNamespace(id=1),
+            components=[],
+            pinned=False,
+            edits=[],
+            pins=[],
+        )
+
+        async def edit(**edit_kwargs):
+            message.edits.append(edit_kwargs)
+
+        async def pin(**pin_kwargs):
+            message.pinned = True
+            message.pins.append(pin_kwargs)
+            channel.pins_list.append(message)
+
+        message.edit = edit
+        message.pin = pin
+        # Components as Discord would expose them after send, so a later lookup finds the panel.
+        message.components = [
+            SimpleNamespace(children=[SimpleNamespace(custom_id="bc:optin"), SimpleNamespace(custom_id="bc:optout")])
+        ]
+        channel.sent.append(kwargs)
+        channel.message = message
+        return message
+
+    async def pins():
+        return list(channel.pins_list)
+
+    async def history(limit=200):
+        if getattr(channel, "message", None) is not None:
+            yield channel.message
+
+    channel.send = send
+    channel.pins = pins
+    channel.history = history
+    bot.get_channel = lambda channel_id: channel if int(channel_id) == int(CHANNEL) else None
+
+    stranger = _guild_interaction("5")
+    manager = _guild_interaction("5", manage_guild=True)
+    poster = _guild_interaction(POSTER)
+
+    async def run():
+        await bot.post_optin_panel(stranger, channel)
+        await bot.show_optins(stranger)
+        await bot.post_optin_panel(poster, channel)
+        await bot.ensure_optin_panel()
+        await bot.show_optins(manager)
+        await bot.post_optin_panel(manager, channel)
+
+    asyncio.run(run())
+    assert "Manage Server" in _texts(stranger)
+    assert len(channel.sent) == 1
+    assert channel.sent[0]["view"].timeout is None
+    assert [child.item.label for child in channel.sent[0]["view"].children] == ["Opt in to DM Alerts", "Opt out"]
+    assert channel.message.pinned is True
+    assert channel.message.edits  # startup and the second command refresh the existing panel
+    summary = _texts(manager)
+    assert "1 opted-in creator" in summary
+    assert "Casey (@casey)" in summary
+    assert can_manage_broadcast(user_id=POSTER, poster_ids=(POSTER,), manage_guild=False)
+    assert can_manage_broadcast(user_id="5", poster_ids=(POSTER,), manage_guild=True)
+    assert not can_manage_broadcast(user_id="5", poster_ids=(POSTER,), manage_guild=False)
+
+
+def test_recipient_dm_footer_reminds_people_they_can_opt_out():
+    batches = plan_outbound_messages(
+        prefix_embeds=[],
+        text=LOOM,
+        jump_url=message_jump_url(GUILD, CHANNEL, 1),
+        payloads=[],
+        recipient_dm=True,
+    )
+    assert batches[0].embeds[0].footer.text == BROADCAST_DM_FOOTER
+    assert "Opt out anytime" in batches[0].embeds[0].footer.text
+    plain = compose_broadcast_embeds(text=LOOM, jump_url=message_jump_url(GUILD, CHANNEL, 1))
+    assert plain[0].footer.text == BROADCAST_FOOTER
