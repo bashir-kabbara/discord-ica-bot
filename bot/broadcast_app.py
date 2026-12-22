@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 
 import discord
 
@@ -35,8 +36,12 @@ from bot.broadcast import (
     compose_report_embed,
     deliver_private_preview,
     enforce_test_recipients,
+    estimate_send_seconds,
     failure_reason,
     files_from_payloads,
+    format_eta,
+    greeting_line,
+    is_antispam_reason,
     format_log_line,
     member_list_is_complete,
     member_record,
@@ -55,6 +60,14 @@ from bot.config import BOT_MODE_BROADCAST, Settings
 from bot.presentation import avatar_url_from
 
 logger = logging.getLogger(__name__)
+
+
+class BroadcastDelivery:
+    def __init__(self, delivered, failed, skipped: int = 0, stop_code: int | None = None):
+        self.delivered = delivered
+        self.failed = failed
+        self.skipped = skipped
+        self.stop_code = stop_code
 
 
 class PreviewContext:
@@ -456,8 +469,10 @@ class BroadcastBot(discord.Client):
 
         jump = message_jump_url(item.get("guild_id"), item.get("channel_id"), message_id)
         text = context.text if context is not None else str(getattr(source, "content", "") or "")
+        await self._ack_send(interaction, len(recipients))
+        await self._clear_buttons(interaction)
         try:
-            delivered, failed = await self._dm_all(
+            outcome = await self._dm_all(
                 recipients,
                 payloads,
                 text=text,
@@ -486,25 +501,33 @@ class BroadcastBot(discord.Client):
             await self._post_log(record)
             return
         self.pending.mark(message_id, "sent")
+        reason = None
+        if outcome.stop_code:
+            reason = (
+                f"stopped early, Discord anti-spam error {outcome.stop_code}, "
+                f"skipped {outcome.skipped}"
+            )
         record = self._record_from_item(
             item,
             status="sent",
             recipient_count=len(recipients),
-            delivered=len(delivered),
-            failed=failed,
+            delivered=len(outcome.delivered),
+            failed=list(outcome.failed),
             cancelled=False,
+            reason=reason,
         )
         self._write(record)
         try:
             report = compose_report_embed(
                 test_mode=self.settings.broadcast_test_mode,
-                delivered=len(delivered),
+                delivered=len(outcome.delivered),
                 recipient_count=len(recipients),
-                failed=failed,
+                failed=list(outcome.failed),
                 avatar_url=avatar_url_from(self),
+                skipped=outcome.skipped,
+                stop_code=outcome.stop_code,
             )
-            await self._send_report(interaction, report)
-            await self._clear_buttons(interaction)
+            await self._send_report(interaction, report, item=item)
             await self._post_log(record)
         except Exception:
             logger.exception("broadcast finished but the report could not be delivered")
@@ -574,14 +597,46 @@ class BroadcastBot(discord.Client):
             raise MemberListUnavailable(MEMBER_LIST_INCOMPLETE)
         return guild
 
+    def _dm_order(self, recipients) -> list[Recipient]:
+        order = list(recipients)
+        shuffle = getattr(self, "shuffle", None)
+        if shuffle is None:
+            random.shuffle(order)
+        else:
+            shuffle(order)
+        return order
+
+    def _jitter(self, span: float) -> float:
+        if span <= 0:
+            return 0.0
+        uniform = getattr(self, "uniform", None) or random.uniform
+        return max(0.0, float(uniform(0.0, span)))
+
+    async def _pause_before(self, index: int) -> None:
+        """Wait before recipient `index` (the first DM is not delayed)."""
+        if index <= 0:
+            return
+        settings = self.settings
+        gap = float(settings.broadcast_dm_delay_seconds) + self._jitter(
+            float(settings.broadcast_dm_jitter_seconds)
+        )
+        if gap > 0:
+            await self.sleep(gap)
+        batch = int(settings.broadcast_batch_size)
+        if batch > 0 and index % batch == 0:
+            pause = float(settings.broadcast_batch_pause_seconds) + self._jitter(
+                float(settings.broadcast_batch_jitter_seconds)
+            )
+            if pause > 0:
+                await self.sleep(pause)
+
     async def _dm_all(self, recipients, payloads, *, text: str, jump_url: str, problems):
         delivered: list[str] = []
         failed: list[DeliveryFailure] = []
-        delay = float(self.settings.broadcast_dm_delay_seconds)
-        for index, recipient in enumerate(recipients):
+        order = self._dm_order(recipients)
+        for index, recipient in enumerate(order):
             try:
-                if index and delay > 0:
-                    await self.sleep(delay)
+                await self._pause_before(index)
                 if not allowed_to_dm(
                     recipient.user_id,
                     test_mode=self.settings.broadcast_test_mode,
@@ -595,13 +650,20 @@ class BroadcastBot(discord.Client):
                 failure = await self._dm_recipient(recipient, text, jump_url, payloads, problems)
             except Exception as exc:
                 logger.exception("broadcast DM failed user=%s", recipient.user_id)
-                failed.append(self._failure(recipient, failure_reason(exc)))
-                continue
+                failure = self._failure(recipient, failure_reason(exc))
             if failure is None:
                 delivered.append(recipient.user_id)
-            else:
-                failed.append(failure)
-        return delivered, failed
+                continue
+            failed.append(failure)
+            if is_antispam_reason(failure.reason):
+                code = 20026 if "20026" in failure.reason else 340002
+                return BroadcastDelivery(
+                    tuple(delivered),
+                    tuple(failed),
+                    skipped=len(order) - index - 1,
+                    stop_code=code,
+                )
+        return BroadcastDelivery(tuple(delivered), tuple(failed))
 
     async def _dm_recipient(self, recipient: Recipient, text: str, jump_url: str, payloads, problems) -> DeliveryFailure | None:
         try:
@@ -627,8 +689,10 @@ class BroadcastBot(discord.Client):
         for batch in batches:
             current = batch
 
-            async def attempt(current=current, user=user):
-                kwargs = {"allowed_mentions": NO_MENTIONS}
+            greeting = greeting_line(recipient.display_name)
+
+            async def attempt(current=current, user=user, greeting=greeting):
+                kwargs = {"content": greeting, "allowed_mentions": NO_MENTIONS}
                 if current.embeds:
                     kwargs["embeds"] = list(current.embeds)
                 files = files_from_payloads(list(current.payloads))
@@ -711,41 +775,62 @@ class BroadcastBot(discord.Client):
         except (TypeError, discord.HTTPException):
             logger.warning("could not tell the poster that the preview DM failed")
 
-    async def _send_report(self, interaction: discord.Interaction, embed: discord.Embed) -> None:
-        if interaction.guild is None:
-            try:
-                await interaction.followup.send(embed=embed, ephemeral=True)
-                return
-            except discord.HTTPException:
-                logger.warning("could not deliver the broadcast report in the preview DM")
-        user = interaction.user
-        send = getattr(user, "send", None)
+    async def _ack_send(self, interaction: discord.Interaction, count: int) -> None:
+        settings = self.settings
+        seconds = estimate_send_seconds(
+            count,
+            delay=settings.broadcast_dm_delay_seconds,
+            jitter=settings.broadcast_dm_jitter_seconds,
+            batch_size=settings.broadcast_batch_size,
+            batch_pause=settings.broadcast_batch_pause_seconds,
+            batch_jitter=settings.broadcast_batch_jitter_seconds,
+        )
+        noun = "creator" if count == 1 else "creators"
+        await self._ephemeral(
+            interaction,
+            "Sending",
+            (
+                f"Sending to {count} {noun}. This will take {format_eta(seconds)}. "
+                "I'll DM you the report when it is done."
+            ),
+            "info",
+        )
+
+    async def _send_report(self, interaction: discord.Interaction, embed: discord.Embed, *, item: dict) -> None:
+        """DM the report. The interaction token expires after 15 minutes, so do not use followup."""
+        channel_id = str((item or {}).get("preview_channel_id") or "")
+        channel = await self._channel(channel_id) if channel_id else None
+        if channel is None:
+            channel = getattr(interaction, "channel", None)
+        send = getattr(channel, "send", None)
         if callable(send):
             try:
                 await send(embed=embed, allowed_mentions=NO_MENTIONS)
-                try:
-                    if interaction.response.is_done():
-                        await interaction.followup.send(
-                            embed=notice_embed(
-                                "Broadcast sent",
-                                "The delivery report is in your DMs.",
-                                tone="success",
-                                avatar_url=avatar_url_from(self),
-                            ),
-                            ephemeral=True,
-                        )
-                except discord.HTTPException:
-                    logger.warning("could not acknowledge the broadcast report")
                 return
             except discord.HTTPException:
-                logger.warning("could not DM the broadcast report")
-        try:
-            if interaction.response.is_done():
-                await interaction.followup.send(embed=embed, ephemeral=True)
-            else:
-                await interaction.response.send_message(embed=embed, ephemeral=True)
-        except discord.HTTPException:
-            logger.warning("could not deliver the broadcast report")
+                logger.warning("could not send the broadcast report in the preview channel")
+        user = getattr(interaction, "user", None)
+        user_send = getattr(user, "send", None)
+        if callable(user_send):
+            try:
+                await user_send(embed=embed, allowed_mentions=NO_MENTIONS)
+                return
+            except discord.HTTPException:
+                logger.warning("could not DM the broadcast report to the poster")
+        poster_id = str((item or {}).get("poster_id") or getattr(user, "id", "") or "")
+        if poster_id.isdigit():
+            try:
+                fetched = await self.fetch_user(int(poster_id))
+            except discord.HTTPException:
+                fetched = None
+            fetched_send = getattr(fetched, "send", None)
+            if callable(fetched_send):
+                try:
+                    await fetched_send(embed=embed, allowed_mentions=NO_MENTIONS)
+                    return
+                except discord.HTTPException:
+                    logger.warning("could not DM the broadcast report after fetching the poster")
+        logger.warning("broadcast report was not delivered")
 
     async def _ephemeral(self, interaction: discord.Interaction, title: str, description: str, tone: str) -> None:
         embed = notice_embed(title, description, tone=tone, avatar_url=avatar_url_from(self))

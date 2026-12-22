@@ -30,8 +30,11 @@ from bot.broadcast import (
     deliver_private_preview,
     enforce_test_recipients,
     exclusion_reason,
+    estimate_send_seconds,
     explicit_parameter,
     failure_reason,
+    format_eta,
+    greeting_line,
     file_batches,
     is_allowed_poster,
     member_list_is_complete,
@@ -78,6 +81,10 @@ def _settings(tmp_path, **overrides):
         broadcast_test_recipient_ids=(POSTER,),
         broadcast_excluded_role_ids=(CREATOR_MANAGER, CONTENT_MANAGER),
         broadcast_dm_delay_seconds=0,
+        broadcast_dm_jitter_seconds=0,
+        broadcast_batch_size=0,
+        broadcast_batch_pause_seconds=0,
+        broadcast_batch_jitter_seconds=0,
         broadcast_log_path=str(tmp_path / "broadcast_log.jsonl"),
         broadcast_pending_path=str(tmp_path / "broadcast_pending.json"),
     )
@@ -179,10 +186,17 @@ class SourceMessage:
 
 class Interaction:
     def __init__(self, user_id, *, guild=None):
-        self.user = SimpleNamespace(id=int(user_id), bot=False, name="someone", display_name="Someone")
+        self.user = SimpleNamespace(id=int(user_id), bot=False, name="someone", display_name="Someone", sent=[])
+
+        async def send(**kwargs):
+            self.user.sent.append(kwargs)
+            return SimpleNamespace(id=2)
+
+        self.user.send = send
         self.response = Response()
         self.followup = Followup()
         self.guild = guild
+        self.channel = None
         self.message = PreviewMessage()
 
 
@@ -222,12 +236,18 @@ def _bot(tmp_path, **overrides):
     bot.fetch_guild = fetch_guild
     bot.get_guild = get_guild
     bot.get_channel = lambda channel_id: None
+    bot.shuffle = lambda items: None
+    bot.uniform = lambda _low, _high: 0.0
     return bot
 
 
 def _texts(interaction: Interaction) -> str:
     chunks = []
-    for bucket in (interaction.response.messages, interaction.followup.messages):
+    buckets = [interaction.response.messages, interaction.followup.messages]
+    sent = getattr(interaction.user, "sent", None)
+    if sent:
+        buckets.append(sent)
+    for bucket in buckets:
         for item in bucket:
             embed = item.get("embed")
             if embed is not None:
@@ -1264,3 +1284,119 @@ def test_broadcast_runtime_is_isolated_and_requests_the_member_intent(tmp_path, 
     assert any("bc:send" in pattern for pattern in patterns)
     assert any("bc:cancel" in pattern for pattern in patterns)
     assert any("bc:people" in pattern for pattern in patterns)
+
+
+def _http(status, code):
+    response = SimpleNamespace(status=status, reason="error", headers={})
+    if status == 403:
+        return discord.Forbidden(response, {"code": code, "message": "nope"})
+    return discord.HTTPException(response, {"code": code, "message": "nope"})
+
+
+def test_error_labels_distinguish_closed_dms_from_anti_spam():
+    assert failure_reason(_http(403, 50007)) == "DMs closed (error 50007)"
+    assert failure_reason(_http(403, 20026)) == "Bot quarantined by Discord anti-spam (error 20026)"
+    assert failure_reason(_http(403, 340002)) == "Bot DM access limited by Discord (error 340002)"
+    assert failure_reason(_http(403, 50013)) == "Forbidden (error 50013)"
+    assert "DMs closed" not in failure_reason(_http(403, 20026))
+    assert greeting_line("Casey Nguyen") == "Hey Casey,"
+    assert greeting_line("") == "Hey there,"
+    assert greeting_line("1481074752406814810") == "Hey there,"
+    seconds = estimate_send_seconds(
+        90,
+        delay=15,
+        jitter=10,
+        batch_size=10,
+        batch_pause=75,
+        batch_jitter=30,
+    )
+    assert format_eta(seconds).startswith("about ")
+    assert "minute" in format_eta(seconds)
+
+
+def test_pacing_jitter_batch_pause_and_shuffle(tmp_path):
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    bot = _bot(
+        tmp_path,
+        broadcast_test_recipient_ids=("1", "2", "3"),
+        broadcast_dm_delay_seconds=15,
+        broadcast_dm_jitter_seconds=10,
+        broadcast_batch_size=2,
+        broadcast_batch_pause_seconds=75,
+        broadcast_batch_jitter_seconds=30,
+    )
+    bot.sleep = sleep
+    bot.uniform = lambda _low, high: high / 2
+    bot.shuffle = lambda items: items.reverse()
+    seen = []
+
+    async def fetch_user(user_id):
+        seen.append(str(user_id))
+        return DmUser(user_id, f"Name{user_id}", f"user{user_id}")
+
+    bot.fetch_user = fetch_user
+
+    async def run():
+        await bot._dm_all(
+            (Recipient("1", "Ann", "ann"), Recipient("2", "Bea", "bea"), Recipient("3", "Cy", "cy")),
+            [],
+            text="Hello",
+            jump_url="https://discord.com/channels/1/2/3",
+            problems=[],
+        )
+
+    asyncio.run(run())
+    assert seen == ["3", "2", "1"]
+    assert slept == [20.0, 20.0, 90.0]
+
+
+def test_circuit_breaker_stops_and_the_report_is_a_fresh_dm(tmp_path):
+    bot = _bot(tmp_path, broadcast_test_recipient_ids=("1", "2", "3"))
+    calls = []
+
+    async def fetch_user(user_id):
+        async def send(user, **kwargs):
+            calls.append((str(user_id), kwargs.get("content")))
+            if str(user_id) == "2":
+                raise _http(403, 340002)
+            user.sent.append(kwargs)
+            return SimpleNamespace(id=1)
+
+        return DmUser(user_id, "Casey" if str(user_id) != "1" else "Ari", "name", send=send)
+
+    bot.fetch_user = fetch_user
+    poster = Author(POSTER)
+    cleared = []
+
+    async def run():
+        await bot.on_message(SourceMessage(poster, message_id=70))
+        interaction = Interaction(POSTER)
+        original_edit = interaction.message.edit
+
+        async def edit(**kwargs):
+            cleared.append(kwargs)
+            return await original_edit(**kwargs)
+
+        interaction.message.edit = edit
+        interaction.followup.send = interaction.followup.send
+        await bot.confirm_broadcast(interaction, 70)
+        return interaction
+
+    interaction = asyncio.run(run())
+    assert [item[0] for item in calls] == ["1", "2"]
+    assert calls[0][1] == "Hey Ari,"
+    assert calls[1][1] == "Hey Casey,"
+    assert any(item.get("view") is None for item in cleared)
+    ack = _texts(interaction)
+    assert "I'll DM you the report" in ack
+    report = interaction.user.sent[-1]["embed"].description
+    assert "error 340002" in report
+    assert "stopped early" in report
+    assert "1 people were not tried" in report or "1 person was not tried" in report
+    assert "Delivered to 1" in report
+    assert interaction.followup.messages
+    assert all("340002" not in (item.get("embed").description or "") for item in interaction.followup.messages if item.get("embed"))

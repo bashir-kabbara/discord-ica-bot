@@ -10,7 +10,11 @@ from bot.config import (
     DEFAULT_AFFILIATE_CHANNEL_ID,
     DEFAULT_ANTHROPIC_MODEL,
     DEFAULT_BROADCAST_CHANNEL_ID,
+    DEFAULT_BROADCAST_BATCH_JITTER_SECONDS,
+    DEFAULT_BROADCAST_BATCH_PAUSE_SECONDS,
+    DEFAULT_BROADCAST_BATCH_SIZE,
     DEFAULT_BROADCAST_DM_DELAY_SECONDS,
+    DEFAULT_BROADCAST_DM_JITTER_SECONDS,
     DEFAULT_BROADCAST_EXCLUDED_ROLE_IDS,
     DEFAULT_BROADCAST_GUILD_ID,
     DEFAULT_BROADCAST_POSTER_ID,
@@ -224,7 +228,11 @@ def test_broadcast_mode_is_a_separate_config():
         "1579886919616041061",
         "1582439061954498640",
     )
-    assert settings.broadcast_dm_delay_seconds == DEFAULT_BROADCAST_DM_DELAY_SECONDS == 1.5
+    assert settings.broadcast_dm_delay_seconds == DEFAULT_BROADCAST_DM_DELAY_SECONDS == 15.0
+    assert settings.broadcast_dm_jitter_seconds == DEFAULT_BROADCAST_DM_JITTER_SECONDS == 10.0
+    assert settings.broadcast_batch_size == DEFAULT_BROADCAST_BATCH_SIZE == 10
+    assert settings.broadcast_batch_pause_seconds == DEFAULT_BROADCAST_BATCH_PAUSE_SECONDS == 75.0
+    assert settings.broadcast_batch_jitter_seconds == DEFAULT_BROADCAST_BATCH_JITTER_SECONDS == 30.0
     assert settings.broadcast_log_path == "logs/broadcast_log.jsonl"
     assert settings.broadcast_pending_path == "logs/broadcast_pending.json"
     assert settings.broadcast_log_channel_id is None

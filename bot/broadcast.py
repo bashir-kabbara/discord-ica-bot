@@ -312,23 +312,83 @@ def format_log_line(record: dict) -> str:
     return "\n".join(lines)
 
 
+ANTISPAM_CODES = {20026, 340002}
+
+
+def discord_error_code(exc: BaseException) -> int | None:
+    code = getattr(exc, "code", None)
+    if isinstance(code, int) and code > 0:
+        return code
+    return None
+
+
 def failure_reason(exc: BaseException) -> str:
     if isinstance(exc, discord.NotFound):
         return "user not found"
     status = getattr(exc, "status", None)
     if isinstance(exc, discord.RateLimited) or status == 429:
         return "rate limited (429)"
-    code = getattr(exc, "code", None)
+    code = discord_error_code(exc)
     if code == 50007:
         return "DMs closed (error 50007)"
+    if code == 20026:
+        return "Bot quarantined by Discord anti-spam (error 20026)"
+    if code == 340002:
+        return "Bot DM access limited by Discord (error 340002)"
     if isinstance(exc, discord.Forbidden) or status == 403:
-        shown = code or 403
-        return f"DMs closed (error {shown})"
+        return f"Forbidden (error {code or 403})"
     if code:
         return f"error {code}"
     if status:
         return f"error {status}"
     return "error"
+
+
+def is_antispam_reason(reason: str) -> bool:
+    return "error 20026" in reason or "error 340002" in reason
+
+
+def greeting_line(display_name: str) -> str:
+    """A short unique opening so each DM is not byte-for-byte identical."""
+    cleaned = " ".join((display_name or "").replace("\n", " ").split())
+    for mark in ("@", "<", ">", "`"):
+        cleaned = cleaned.replace(mark, "")
+    cleaned = cleaned.strip()
+    if not cleaned or cleaned.isdigit():
+        return "Hey there,"
+    first = cleaned.split(" ")[0].strip(".,!")
+    if not first or first.isdigit():
+        return "Hey there,"
+    return f"Hey {first},"
+
+
+def estimate_send_seconds(
+    count: int,
+    *,
+    delay: float,
+    jitter: float,
+    batch_size: int,
+    batch_pause: float,
+    batch_jitter: float,
+) -> float:
+    """Average time for `count` DMs, using the midpoint of each random range."""
+    if count <= 1:
+        return 0.0
+    gaps = count - 1
+    total = gaps * (max(0.0, delay) + max(0.0, jitter) / 2.0)
+    if batch_size > 0:
+        pauses = gaps // batch_size
+        total += pauses * (max(0.0, batch_pause) + max(0.0, batch_jitter) / 2.0)
+    return total
+
+
+def format_eta(seconds: float) -> str:
+    if seconds < 45:
+        return "less than a minute"
+    minutes = int(round(seconds / 60.0))
+    if minutes <= 1:
+        return "about a minute"
+    return f"about {minutes} minutes"
 
 
 def rate_limit_wait(exc: BaseException) -> float | None:
@@ -724,6 +784,8 @@ def compose_report_embed(
     failed: list[DeliveryFailure],
     avatar_url: str | None = None,
     finished: bool = True,
+    skipped: int = 0,
+    stop_code: int | None = None,
 ) -> discord.Embed:
     people = "person" if delivered == 1 else "people"
     summary = f"Delivered to {delivered} {people} of {recipient_count}."
@@ -731,7 +793,13 @@ def compose_report_embed(
         description = f"**TEST MODE**\n{summary}"
     else:
         description = summary
-    if not failed and delivered:
+    if stop_code:
+        skipped_people = "person was" if skipped == 1 else "people were"
+        description += (
+            f"\nSending stopped early because Discord's anti-spam system blocked this bot "
+            f"(error {stop_code}). {skipped} {skipped_people} not tried."
+        )
+    elif not failed and delivered:
         description += "\nEveryone on the list received it."
     if finished:
         description += "\nThis post will not be broadcast again."

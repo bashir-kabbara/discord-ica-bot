@@ -25,7 +25,11 @@ DEFAULT_BROADCAST_EXCLUDED_ROLE_IDS = (
     "1579886919616041061",
     "1582439061954498640",
 )
-DEFAULT_BROADCAST_DM_DELAY_SECONDS = 1.5
+DEFAULT_BROADCAST_DM_DELAY_SECONDS = 15.0
+DEFAULT_BROADCAST_DM_JITTER_SECONDS = 10.0
+DEFAULT_BROADCAST_BATCH_SIZE = 10
+DEFAULT_BROADCAST_BATCH_PAUSE_SECONDS = 75.0
+DEFAULT_BROADCAST_BATCH_JITTER_SECONDS = 30.0
 
 
 class ConfigError(Exception):
@@ -56,6 +60,10 @@ class Settings:
     broadcast_test_recipient_ids: tuple[str, ...] = ()
     broadcast_excluded_role_ids: tuple[str, ...] = ()
     broadcast_dm_delay_seconds: float = DEFAULT_BROADCAST_DM_DELAY_SECONDS
+    broadcast_dm_jitter_seconds: float = DEFAULT_BROADCAST_DM_JITTER_SECONDS
+    broadcast_batch_size: int = DEFAULT_BROADCAST_BATCH_SIZE
+    broadcast_batch_pause_seconds: float = DEFAULT_BROADCAST_BATCH_PAUSE_SECONDS
+    broadcast_batch_jitter_seconds: float = DEFAULT_BROADCAST_BATCH_JITTER_SECONDS
     broadcast_log_path: str = ""
     broadcast_log_channel_id: str | None = None
     broadcast_pending_path: str = ""
@@ -177,6 +185,19 @@ def _bool_env(env: dict[str, str], name: str, default: bool) -> bool:
     if raw in {"0", "false", "no", "off"}:
         return False
     raise ConfigError(f"{name} must be true or false")
+
+
+def _non_negative_int(env: dict[str, str], name: str, default: int) -> int:
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise ConfigError(f"{name} must be a non-negative integer") from exc
+    if value < 0:
+        raise ConfigError(f"{name} must be a non-negative integer")
+    return value
 
 
 def _non_negative_float(env: dict[str, str], name: str, default: float) -> float:
@@ -312,6 +333,18 @@ def _load_broadcast_settings(env: dict[str, str]) -> Settings:
         ),
         broadcast_dm_delay_seconds=_non_negative_float(
             env, "BROADCAST_DM_DELAY_SECONDS", DEFAULT_BROADCAST_DM_DELAY_SECONDS
+        ),
+        broadcast_dm_jitter_seconds=_non_negative_float(
+            env, "BROADCAST_DM_JITTER_SECONDS", DEFAULT_BROADCAST_DM_JITTER_SECONDS
+        ),
+        broadcast_batch_size=_non_negative_int(
+            env, "BROADCAST_BATCH_SIZE", DEFAULT_BROADCAST_BATCH_SIZE
+        ),
+        broadcast_batch_pause_seconds=_non_negative_float(
+            env, "BROADCAST_BATCH_PAUSE_SECONDS", DEFAULT_BROADCAST_BATCH_PAUSE_SECONDS
+        ),
+        broadcast_batch_jitter_seconds=_non_negative_float(
+            env, "BROADCAST_BATCH_JITTER_SECONDS", DEFAULT_BROADCAST_BATCH_JITTER_SECONDS
         ),
         broadcast_log_path=log_path,
         broadcast_log_channel_id=_optional_snowflake(env, "BROADCAST_LOG_CHANNEL_ID"),
