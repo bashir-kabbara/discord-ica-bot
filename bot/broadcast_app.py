@@ -22,7 +22,6 @@ from bot.broadcast import (
     NOBODY_TO_SEND,
     NO_MENTIONS,
     OPTIN_BUTTON_ID,
-    OPTIN_CONFIRMATION,
     OPTIN_DM_CLOSED,
     OPTOUT_BUTTON_ID,
     PREVIEW_DM_FAILED,
@@ -38,6 +37,7 @@ from bot.broadcast import (
     SourceUnavailable,
     allowed_to_dm,
     build_log_record,
+    broadcast_banner_asset,
     broadcast_banner_payload,
     can_manage_broadcast,
     compose_preview_embeds,
@@ -67,6 +67,7 @@ from bot.broadcast import (
     should_preview,
 )
 from bot.broadcast_store import BroadcastLog, OptInStore, PendingBroadcasts
+from bot.branding import broadcast_optin_confirmation
 from bot.config import BOT_MODE_BROADCAST, Settings
 from bot.presentation import avatar_url_from
 
@@ -282,12 +283,32 @@ class BroadcastBot(discord.Client):
         _register_broadcast_commands(self)
         self._sources: dict[str, discord.Message] = {}
         self._contexts: dict[str, PreviewContext] = {}
+        self.bot_display_name = settings.broadcast_bot_name
         self._recovered = self.pending.recover_on_startup()
         for item in self._recovered:
             try:
                 self.log.write(self._record_for_recovered(item))
             except Exception:
                 logger.exception("could not record an interrupted broadcast")
+
+    def _banner_parts(self):
+        asset = broadcast_banner_asset(self.settings.broadcast_banner)
+        if asset is None:
+            return None, None
+        if asset.kind == "url":
+            return None, asset.url
+        return broadcast_banner_payload(self.settings.broadcast_banner), None
+
+    def _notice(self, title: str, description: str, tone: str):
+        return notice_embed(
+            title,
+            description,
+            tone=tone,
+            avatar_url=avatar_url_from(self),
+            author=self.settings.broadcast_author,
+            footer=self.settings.broadcast_footer,
+            color=self.settings.broadcast_embed_color,
+        )
 
     async def setup_hook(self) -> None:
         self._register_buttons()
@@ -638,6 +659,9 @@ class BroadcastBot(discord.Client):
                 avatar_url=avatar_url_from(self),
                 skipped=outcome.skipped,
                 stop_code=outcome.stop_code,
+                author=self.settings.broadcast_author,
+                footer=self.settings.broadcast_footer,
+                color=self.settings.broadcast_embed_color,
             )
             await self._send_report(interaction, report, item=item)
             await self._post_log(record)
@@ -792,6 +816,7 @@ class BroadcastBot(discord.Client):
         if user is None or not callable(getattr(user, "send", None)):
             return self._failure(recipient, "user not found")
         recipient = self._with_user_name(recipient, user)
+        banner_file, banner_url = self._banner_parts()
         batches = plan_outbound_messages(
             prefix_embeds=[],
             text=text,
@@ -799,9 +824,13 @@ class BroadcastBot(discord.Client):
             payloads=payloads,
             problems=problems,
             avatar_url=avatar_url_from(self),
-            banner=broadcast_banner_payload(),
+            banner=banner_file,
             banner_place="content",
             recipient_dm=True,
+            author=self.settings.broadcast_author,
+            footer=self.settings.broadcast_footer,
+            color=self.settings.broadcast_embed_color,
+            banner_url=banner_url,
         )
         for batch in batches:
             current = batch
@@ -883,7 +912,7 @@ class BroadcastBot(discord.Client):
             return None
 
     async def _public_hint(self, message) -> None:
-        embed = notice_embed("I couldn't DM you", PREVIEW_DM_FAILED, tone="warning", avatar_url=avatar_url_from(self))
+        embed = self._notice("I couldn't DM you", PREVIEW_DM_FAILED, "warning")
         reply = getattr(message, "reply", None)
         if not callable(reply):
             return
@@ -951,7 +980,7 @@ class BroadcastBot(discord.Client):
         logger.warning("broadcast report was not delivered")
 
     async def _ephemeral(self, interaction: discord.Interaction, title: str, description: str, tone: str) -> None:
-        embed = notice_embed(title, description, tone=tone, avatar_url=avatar_url_from(self))
+        embed = self._notice(title, description, tone)
         try:
             if interaction.response.is_done():
                 await interaction.followup.send(embed=embed, ephemeral=True)
@@ -1068,12 +1097,16 @@ class BroadcastBot(discord.Client):
         return context
 
     def _batches_for(self, context: PreviewContext, *, expanded: bool) -> list[OutboundBatch]:
+        banner_file, banner_url = self._banner_parts()
         preview = compose_preview_embeds(
             test_mode=context.test_mode,
             recipients=context.recipients,
             expanded=expanded,
             list_error=context.list_error,
             avatar_url=avatar_url_from(self),
+            author=self.settings.broadcast_author,
+            footer=self.settings.broadcast_footer,
+            color=self.settings.broadcast_embed_color,
         )
         return plan_outbound_messages(
             prefix_embeds=preview,
@@ -1082,8 +1115,12 @@ class BroadcastBot(discord.Client):
             payloads=context.payloads,
             problems=context.problems,
             avatar_url=avatar_url_from(self),
-            banner=broadcast_banner_payload(),
+            banner=banner_file,
             banner_place="prefix",
+            author=self.settings.broadcast_author,
+            footer=self.settings.broadcast_footer,
+            color=self.settings.broadcast_embed_color,
+            banner_url=banner_url,
         )
 
     def _preview_view(self, message_id: str, context: PreviewContext, *, expanded: bool) -> BroadcastPreviewView:
@@ -1238,7 +1275,10 @@ class BroadcastBot(discord.Client):
             )
             return
         try:
-            await send(content=OPTIN_CONFIRMATION, allowed_mentions=NO_MENTIONS)
+            await send(
+                content=broadcast_optin_confirmation(self.settings.broadcast_alerts_label),
+                allowed_mentions=NO_MENTIONS,
+            )
         except Exception as exc:
             reason = failure_reason(exc)
             logger.info("opt-in confirmation DM failed user=%s reason=%s", user_id, reason)
@@ -1392,13 +1432,17 @@ class BroadcastBot(discord.Client):
 
     async def _install_optin_panel(self, channel) -> bool:
         existing = await self._find_optin_panel(channel)
-        banner = broadcast_banner_payload()
+        banner_file, banner_url = self._banner_parts()
         embed = optin_panel_embed(
             avatar_url=avatar_url_from(self),
-            banner_filename=banner.filename if banner is not None else None,
+            banner_filename=banner_file.filename if banner_file is not None else None,
+            banner_url=banner_url,
+            author=self.settings.broadcast_author,
+            footer=self.settings.broadcast_footer,
+            color=self.settings.broadcast_embed_color,
         )
         view = BroadcastOptInView()
-        files = files_from_payloads([banner]) if banner is not None else []
+        files = files_from_payloads([banner_file]) if banner_file is not None else []
         if existing is not None:
             edit_args = {"content": None, "embed": embed, "view": view}
             if files:

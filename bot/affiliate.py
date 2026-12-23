@@ -19,7 +19,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
-from bot.allowlist import AllowlistStore
+from bot.allowlist import AllowlistStore, normalize_email
+from bot.branding import ICA_CREATORS_GUILD_ID
 from bot.parse import extract_emails
 from bot.ratelimit import RateLimiter
 
@@ -29,7 +30,6 @@ AFFILIATE_CHANNEL_NAME = "get-personal-affiliate-link"
 AFFILIATE_USER_AGENT = "ica-affiliate-link-helper/1.0"
 # ICA Creators. Used only when the channel id cannot be fetched and the bot
 # has to find #get-personal-affiliate-link by name.
-ICA_CREATORS_GUILD_ID = "1577755767942029432"
 
 AFFILIATE_RATE_LIMIT_MAX = 5
 AFFILIATE_RATE_LIMIT_WINDOW_SECONDS = 600
@@ -79,11 +79,15 @@ class AffiliateOutcome:
         return f"AffiliateOutcome(kind={self.kind!r})"
 
 
-def preferred_guild_ids(configured_guild_id: str | None) -> tuple[str, ...]:
+def preferred_guild_ids(
+    configured_guild_id: str | None,
+    *,
+    allow_ica_fallback: bool = True,
+) -> tuple[str, ...]:
     ordered: list[str] = []
     if configured_guild_id:
         ordered.append(str(configured_guild_id))
-    if ICA_CREATORS_GUILD_ID not in ordered:
+    if allow_ica_fallback and ICA_CREATORS_GUILD_ID not in ordered:
         ordered.append(ICA_CREATORS_GUILD_ID)
     return tuple(ordered)
 
@@ -127,6 +131,7 @@ def is_affiliate_context(
     affiliate_channel_id: str,
     resolved_channel_id: str | None = None,
     is_dm: bool = False,
+    match_channel_name: bool = True,
 ) -> bool:
     """True for the affiliate channel itself.
 
@@ -142,6 +147,8 @@ def is_affiliate_context(
     ids.discard("")
     if str(channel_id) in ids:
         return True
+    if not match_channel_name:
+        return False
     name = (channel_name or "").strip().lstrip("#").lower()
     return name == AFFILIATE_CHANNEL_NAME
 
@@ -304,12 +311,24 @@ def _plain(kind: str, title: str, reply: str, tone: str) -> AffiliateOutcome:
 
 
 class AffiliateService:
-    """Allowlist, rate limit, then lookup. Never calls the script for a non-creator."""
+    """Allowlist, rate limit, then lookup. Never calls the script for a non-creator.
 
-    def __init__(self, allowlist: AllowlistStore, lookup: AffiliateLookup, rate_limiter: RateLimiter):
+    When skip_allowlist is true, the lookup endpoint decides eligibility and the
+    SideShift allowlist is never read.
+    """
+
+    def __init__(
+        self,
+        allowlist: AllowlistStore | None,
+        lookup: AffiliateLookup,
+        rate_limiter: RateLimiter,
+        *,
+        skip_allowlist: bool = False,
+    ):
         self._allowlist = allowlist
         self._lookup = lookup
         self._rates = rate_limiter
+        self._skip_allowlist = bool(skip_allowlist)
 
     def warn_if_unconfigured(self) -> bool:
         return self._lookup.warn_if_unconfigured()
@@ -333,19 +352,25 @@ class AffiliateService:
         if not self._rates.allow(self._key(discord_user_id)):
             return _plain("rate_limited", "Heads up", REPLY_RATE_LIMIT, "warning")
 
-        allowlist = self._allowlist.load()
-        if allowlist is None:
-            return _plain("setup", "Setup is incomplete", REPLY_SETUP, "error")
+        if self._skip_allowlist:
+            lookup_email = normalize_email(emails[0])
+        else:
+            if self._allowlist is None:
+                return _plain("setup", "Setup is incomplete", REPLY_SETUP, "error")
+            allowlist = self._allowlist.load()
+            if allowlist is None:
+                return _plain("setup", "Setup is incomplete", REPLY_SETUP, "error")
 
-        creator = allowlist.resolve(emails[0])
-        if creator is None:
-            return _plain("not_found", "Check that email", REPLY_NOT_FOUND, "warning")
+            creator = allowlist.resolve(emails[0])
+            if creator is None:
+                return _plain("not_found", "Check that email", REPLY_NOT_FOUND, "warning")
+            lookup_email = creator.email
 
         if not self._lookup.configured:
             self._lookup.warn_if_unconfigured()
             return _plain("unavailable", "Temporarily unavailable", REPLY_UNAVAILABLE, "warning")
 
-        result = self._lookup.lookup(creator.email)
+        result = self._lookup.lookup(lookup_email)
         if result.kind == "found" and result.link:
             return _found(result.link)
         if result.kind == "not_found":
@@ -359,10 +384,15 @@ class AffiliateService:
         return "affiliate:" + str(discord_user_id)
 
 
-def build_affiliate_service(settings, allowlist: AllowlistStore) -> AffiliateService:
+def build_affiliate_service(settings, allowlist: AllowlistStore | None) -> AffiliateService:
     lookup = AffiliateLookup(settings.affiliate_lookup_url)
     limiter = RateLimiter(
         max_actions=AFFILIATE_RATE_LIMIT_MAX,
         window_seconds=AFFILIATE_RATE_LIMIT_WINDOW_SECONDS,
     )
-    return AffiliateService(allowlist, lookup, limiter)
+    return AffiliateService(
+        allowlist,
+        lookup,
+        limiter,
+        skip_allowlist=bool(getattr(settings, "affiliate_skip_allowlist", False)),
+    )

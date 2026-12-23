@@ -11,25 +11,31 @@ import inspect
 import io
 import os
 from dataclasses import dataclass
-from pathlib import Path
 
 import discord
 
-from bot.presentation import AFFILIATE_AMBER, AFFILIATE_GOLD, AFFILIATE_RED
+from bot.branding import (
+    AFFILIATE_AMBER,
+    AFFILIATE_GOLD,
+    AFFILIATE_RED,
+    BROADCAST_AUTHOR,
+    BROADCAST_BANNER_FILENAME,
+    BROADCAST_BANNER_PATH,
+    BROADCAST_BOT_NAME,
+    BROADCAST_FOOTER,
+    broadcast_dm_footer,
+    broadcast_optin_confirmation,
+    resolve_banner,
+)
 
-BROADCAST_BOT_NAME = "ICA Broadcast Bot"
-BROADCAST_AUTHOR = "ICA Broadcast Bot"
-BROADCAST_FOOTER = "ICA Broadcast Bot \u2022 Inner Circle Academy"
 BROADCAST_OPT_OUT_NOTE = "Opt out anytime with the DM Alerts button in the server."
-BROADCAST_DM_FOOTER = f"{BROADCAST_FOOTER} \u2022 {BROADCAST_OPT_OUT_NOTE}"
+BROADCAST_DM_FOOTER = broadcast_dm_footer()
 OPTIN_BUTTON_ID = "bc:optin"
 OPTOUT_BUTTON_ID = "bc:optout"
 OPTIN_PANEL_TITLE = "DM alerts"
 BROADCAST_GOLD = AFFILIATE_GOLD
 BROADCAST_AMBER = AFFILIATE_AMBER
 BROADCAST_RED = AFFILIATE_RED
-BROADCAST_BANNER_FILENAME = "broadcast_banner.jpg"
-BROADCAST_BANNER_PATH = Path(__file__).resolve().parent.parent / "assets" / BROADCAST_BANNER_FILENAME
 
 # Discord's non-boosted upload cap is 10MB. 25MB covers the higher bot limit
 # without trying to push a file the API will reject.
@@ -59,10 +65,7 @@ OPTIN_DM_CLOSED = (
     "Your DMs are closed. Enable direct messages from server members in Privacy Settings, "
     "then press Opt in to DM Alerts again."
 )
-OPTIN_CONFIRMATION = (
-    "You're opted in to ICA DM alerts. You'll get a DM when a new content breakdown is sent. "
-    "You can opt out anytime with the DM Alerts button in the server."
-)
+OPTIN_CONFIRMATION = broadcast_optin_confirmation()
 PREVIEW_DM_FAILED = (
     "I couldn't send you a private preview, so nothing was sent. "
     "Allow DMs from server members, then post the breakdown again."
@@ -516,35 +519,42 @@ def _brand(
     thumbnail: bool = True,
     footer: bool = True,
     footer_text: str | None = None,
+    author: str = BROADCAST_AUTHOR,
+    default_footer: str = BROADCAST_FOOTER,
 ) -> discord.Embed:
     """Author icon plus avatar thumbnail, matching the affiliate replies."""
     if footer:
-        embed.set_footer(text=footer_text or BROADCAST_FOOTER)
+        embed.set_footer(text=footer_text or default_footer)
     if avatar_url:
-        embed.set_author(name=BROADCAST_AUTHOR, icon_url=avatar_url)
+        embed.set_author(name=author, icon_url=avatar_url)
         if thumbnail:
             embed.set_thumbnail(url=avatar_url)
     else:
-        embed.set_author(name=BROADCAST_AUTHOR)
+        embed.set_author(name=author)
     return embed
 
 
-def broadcast_banner_payload() -> FilePayload | None:
+def broadcast_banner_asset(setting: str | None = None) -> BannerAsset | None:
+    """Resolve the broadcast banner. None keeps the shipped ICA gold file."""
+    return resolve_banner(
+        setting,
+        default_path=BROADCAST_BANNER_PATH,
+        default_filename=BROADCAST_BANNER_FILENAME,
+    )
+
+
+def broadcast_banner_payload(setting: str | None = None) -> FilePayload | None:
     """The gold banner shipped with the bot, or None when the file is missing."""
-    cached = getattr(broadcast_banner_payload, "_cached", None)
-    if cached is not None:
-        return cached[0]
+    if setting is None:
+        cached = getattr(broadcast_banner_payload, "_cached", None)
+        if cached is not None:
+            return cached[0]
+    asset = broadcast_banner_asset(setting)
     payload = None
-    try:
-        if BROADCAST_BANNER_PATH.is_file():
-            payload = FilePayload(
-                BROADCAST_BANNER_FILENAME,
-                BROADCAST_BANNER_PATH.read_bytes(),
-                "image/jpeg",
-            )
-    except OSError:
-        payload = None
-    broadcast_banner_payload._cached = (payload,)
+    if asset is not None and asset.kind == "file" and asset.filename and asset.data is not None:
+        payload = FilePayload(asset.filename, asset.data, asset.content_type or "image/jpeg")
+    if setting is None:
+        broadcast_banner_payload._cached = (payload,)
     return payload
 
 
@@ -652,6 +662,9 @@ def compose_preview_embeds(
     avatar_url: str | None = None,
     description_limit: int = 4096,
     banner_filename: str | None = None,
+    author: str = BROADCAST_AUTHOR,
+    footer: str = BROADCAST_FOOTER,
+    color: int = BROADCAST_GOLD,
 ) -> list[discord.Embed]:
     """Count by default. Names appear only when the poster expands the list."""
     people = tuple(recipients)
@@ -672,10 +685,10 @@ def compose_preview_embeds(
         embed = discord.Embed(
             title="Broadcast preview" if index == 0 else "Recipients",
             description=description,
-            color=BROADCAST_GOLD,
+            color=color,
         )
         if index == 0:
-            _brand(embed, avatar_url)
+            _brand(embed, avatar_url, author=author, default_footer=footer)
             if banner_filename:
                 embed.set_image(url=attachment_url(banner_filename))
         embeds.append(embed)
@@ -694,6 +707,10 @@ def compose_broadcast_embeds(
     thumbnail: bool = True,
     footer: bool = True,
     footer_text: str | None = None,
+    author: str = BROADCAST_AUTHOR,
+    brand_footer: str = BROADCAST_FOOTER,
+    color: int = BROADCAST_GOLD,
+    banner_url: str | None = None,
 ) -> list[discord.Embed]:
     """Content embed plus one extra embed per additional image.
 
@@ -709,7 +726,7 @@ def compose_broadcast_embeds(
         embed = discord.Embed(
             title="Content breakdown",
             description=clip_text(body, 4096),
-            color=BROADCAST_GOLD,
+            color=color,
             url=jump_url or None,
         )
         if jump_url:
@@ -728,6 +745,8 @@ def compose_broadcast_embeds(
             embed.set_image(url=attachment_url(images[0].filename))
         elif banner_filename:
             embed.set_image(url=attachment_url(banner_filename))
+        elif banner_url:
+            embed.set_image(url=banner_url)
         embeds.append(
             _brand(
                 embed,
@@ -735,13 +754,15 @@ def compose_broadcast_embeds(
                 thumbnail=thumbnail,
                 footer=footer,
                 footer_text=footer_text,
+                author=author,
+                default_footer=brand_footer,
             )
         )
         extra_images = images[1:]
     else:
         extra_images = images
     for image in extra_images:
-        extra = discord.Embed(color=BROADCAST_GOLD)
+        extra = discord.Embed(color=color)
         extra.set_image(url=attachment_url(image.filename))
         embeds.append(extra)
     return embeds
@@ -791,6 +812,10 @@ def plan_outbound_messages(
     banner: FilePayload | None = None,
     banner_place: str = "none",
     recipient_dm: bool = False,
+    author: str = BROADCAST_AUTHOR,
+    footer: str = BROADCAST_FOOTER,
+    color: int = BROADCAST_GOLD,
+    banner_url: str | None = None,
 ) -> list[OutboundBatch]:
     """Split files into Discord's 10-per-message limit. Image URLs stay with their files.
 
@@ -806,9 +831,12 @@ def plan_outbound_messages(
     prefix = [embed for embed in prefix_embeds]
     if use_banner and banner_place == "prefix" and prefix:
         prefix[0].set_image(url=attachment_url(banner.filename))
+    elif banner_url and banner_place == "prefix" and prefix:
+        prefix[0].set_image(url=banner_url)
     if use_banner:
         items = _payloads_with_unique_names(items, {banner.filename})
     content_banner = banner.filename if use_banner and banner_place == "content" else None
+    content_banner_url = banner_url if banner_url and banner_place == "content" and not has_image else None
     # The preview embed already carries the avatar thumbnail and footer.
     light = bool(prefix)
     first_room = FILES_PER_MESSAGE - (1 if use_banner else 0)
@@ -831,7 +859,11 @@ def plan_outbound_messages(
             banner_filename=content_banner if index == 0 else None,
             thumbnail=not light,
             footer=not light,
-            footer_text=BROADCAST_DM_FOOTER if recipient_dm and not light else None,
+            footer_text=broadcast_dm_footer(footer) if recipient_dm and not light else None,
+            author=author,
+            brand_footer=footer,
+            color=color,
+            banner_url=content_banner_url if index == 0 else None,
         )
         if index == 0:
             embeds = fit_embeds(prefix, content)
@@ -853,6 +885,9 @@ def compose_report_embed(
     finished: bool = True,
     skipped: int = 0,
     stop_code: int | None = None,
+    author: str = BROADCAST_AUTHOR,
+    footer: str = BROADCAST_FOOTER,
+    color: int = BROADCAST_GOLD,
 ) -> discord.Embed:
     people = "person" if delivered == 1 else "people"
     summary = f"Delivered to {delivered} {people} of {recipient_count}."
@@ -871,24 +906,32 @@ def compose_report_embed(
     if finished:
         description += "\nThis post will not be broadcast again."
     if failed and not delivered:
-        color = BROADCAST_RED
+        report_color = BROADCAST_RED
     elif failed:
-        color = BROADCAST_AMBER
+        report_color = BROADCAST_AMBER
     else:
-        color = BROADCAST_GOLD
+        report_color = color
     embed = discord.Embed(
         title="Broadcast report",
         description=clip_text(description, 4096),
-        color=color,
+        color=report_color,
     )
     chunks = _field_chunks([failure_line(item) for item in failed])
     for index, chunk in enumerate(chunks, start=1):
         name = "Didn't receive it" if len(chunks) == 1 else f"Didn't receive it ({index})"
         embed.add_field(name=name, value=chunk, inline=False)
-    return _brand(embed, avatar_url)
+    return _brand(embed, avatar_url, author=author, default_footer=footer)
 
 
-def optin_panel_embed(*, avatar_url: str | None = None, banner_filename: str | None = None) -> discord.Embed:
+def optin_panel_embed(
+    *,
+    avatar_url: str | None = None,
+    banner_filename: str | None = None,
+    banner_url: str | None = None,
+    author: str = BROADCAST_AUTHOR,
+    footer: str = BROADCAST_FOOTER,
+    color: int = BROADCAST_GOLD,
+) -> discord.Embed:
     embed = discord.Embed(
         title=OPTIN_PANEL_TITLE,
         description=(
@@ -897,11 +940,13 @@ def optin_panel_embed(*, avatar_url: str | None = None, banner_filename: str | N
             "Press **Opt out** anytime to stop these DMs. "
             "People who do not opt in still see the post in the channel."
         ),
-        color=BROADCAST_GOLD,
+        color=color,
     )
     if banner_filename:
         embed.set_image(url=attachment_url(banner_filename))
-    return _brand(embed, avatar_url)
+    elif banner_url:
+        embed.set_image(url=banner_url)
+    return _brand(embed, avatar_url, author=author, default_footer=footer)
 
 
 def optin_summary_lines(records, names: dict[str, str] | None = None, *, limit: int = 25) -> str:
@@ -921,19 +966,28 @@ def optin_summary_lines(records, names: dict[str, str] | None = None, *, limit: 
     return text
 
 
-def notice_embed(title: str, description: str, *, tone: str = "info", avatar_url: str | None = None) -> discord.Embed:
+def notice_embed(
+    title: str,
+    description: str,
+    *,
+    tone: str = "info",
+    avatar_url: str | None = None,
+    author: str = BROADCAST_AUTHOR,
+    footer: str = BROADCAST_FOOTER,
+    color: int = BROADCAST_GOLD,
+) -> discord.Embed:
     colors = {
-        "info": BROADCAST_GOLD,
+        "info": color,
         "warning": BROADCAST_AMBER,
         "error": BROADCAST_RED,
-        "success": BROADCAST_GOLD,
+        "success": color,
     }
     embed = discord.Embed(
         title=clip_text(title or "Broadcast", 256),
         description=clip_text(description or "", 4096),
-        color=colors.get(tone, BROADCAST_GOLD),
+        color=colors.get(tone, color),
     )
-    return _brand(embed, avatar_url)
+    return _brand(embed, avatar_url, author=author, default_footer=footer)
 
 
 def _field_chunks(lines: list[str], limit: int = 1000) -> list[str]:

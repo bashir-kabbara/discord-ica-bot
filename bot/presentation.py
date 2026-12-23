@@ -2,9 +2,22 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import discord
+
+from bot.branding import (
+    AFFILIATE_AMBER,
+    AFFILIATE_AUTHOR,
+    AFFILIATE_BANNER_FILENAME,
+    AFFILIATE_BANNER_PATH,
+    AFFILIATE_BOT_NAME,
+    AFFILIATE_COMMUNITY_NAME,
+    AFFILIATE_FOOTER,
+    AFFILIATE_GOLD,
+    AFFILIATE_RED,
+    BannerAsset,
+    affiliate_privacy_text,
+    resolve_banner,
+)
 
 BOT_NAME = "ProfitBuddy Access Helper"
 FOOTER = "ProfitBuddy Access Helper • Inner Circle Academy"
@@ -144,28 +157,19 @@ def welcome_embed(*, avatar_url: str | None = None) -> discord.Embed:
 
 
 # ICA Affiliate Link Helper. Separate Discord app from ProfitBuddy Access Helper.
-AFFILIATE_BOT_NAME = "ICA Affiliate Link Helper"
-AFFILIATE_AUTHOR = "Inner Circle Academy"
-AFFILIATE_FOOTER = "ICA Affiliate Link Helper \u2022 Inner Circle Academy"
+# Branding defaults live in bot.branding and are re-exported here for existing imports.
 AFFILIATE_BUTTON_ID = "aff:get"
 # Older panels carried this hidden marker, with a visible "aff" in the middle.
 # New panels have no message text. The marker is only used to find old ones.
 AFFILIATE_LEGACY_MARKER = "\u200b\u2060aff\u2060\u200b"
 AFFILIATE_CONTENT = None
 
-# Inner Circle Academy gold on dark.
-AFFILIATE_GOLD = 0xF2B632
-AFFILIATE_AMBER = 0xE8872B
-AFFILIATE_RED = 0xD64545
 AFFILIATE_COLORS = {
     "info": AFFILIATE_GOLD,
     "success": AFFILIATE_GOLD,
     "warning": AFFILIATE_AMBER,
     "error": AFFILIATE_RED,
 }
-
-AFFILIATE_BANNER_FILENAME = "affiliate_banner.jpg"
-AFFILIATE_BANNER_PATH = Path(__file__).resolve().parent.parent / "assets" / AFFILIATE_BANNER_FILENAME
 
 AFFILIATE_TITLE = "\U0001f517  Get your personal affiliate link"
 AFFILIATE_DESCRIPTION = (
@@ -177,10 +181,7 @@ AFFILIATE_DESCRIPTION = (
     "Something not working? Tap \U0001f6e0\ufe0f **Report a problem**."
 )
 AFFILIATE_PRIVACY_NAME = "\U0001f512  Private by design"
-AFFILIATE_PRIVACY_TEXT = (
-    "Links are never posted in this channel, and they are only available "
-    "to current Inner Circle Academy creators."
-)
+AFFILIATE_PRIVACY_TEXT = affiliate_privacy_text()
 AFFILIATE_POINTER = (
     "Tap **Get my affiliate link**, or use `/affiliate-link`. "
     "I'll send the link so only you can see it."
@@ -189,14 +190,34 @@ AFFILIATE_POINTER_DELETE_AFTER = 30
 AFFILIATE_WRONG_CHANNEL = "This only works in #get-personal-affiliate-link."
 
 
-def affiliate_banner_file():
-    """The panel banner as an upload, or None when the file is not shipped."""
-    try:
-        if not AFFILIATE_BANNER_PATH.is_file():
-            return None
-        return discord.File(str(AFFILIATE_BANNER_PATH), filename=AFFILIATE_BANNER_FILENAME)
-    except OSError:
+def affiliate_colors(brand_color: int = AFFILIATE_GOLD) -> dict[str, int]:
+    return {
+        "info": brand_color,
+        "success": brand_color,
+        "warning": AFFILIATE_AMBER,
+        "error": AFFILIATE_RED,
+    }
+
+
+def affiliate_banner_asset(setting: str | None = None) -> BannerAsset | None:
+    """Resolve the affiliate panel banner. None keeps the shipped ICA gold file."""
+    return resolve_banner(
+        setting,
+        default_path=AFFILIATE_BANNER_PATH,
+        default_filename=AFFILIATE_BANNER_FILENAME,
+    )
+
+
+def affiliate_banner_file(setting: str | None = None):
+    """The panel banner as an upload, or None when there is no local file."""
+    asset = affiliate_banner_asset(setting)
+    if asset is None or asset.kind != "file" or not asset.filename or asset.data is None:
         return None
+    import io
+
+    buffer = io.BytesIO(asset.data)
+    buffer.seek(0)
+    return discord.File(buffer, filename=asset.filename)
 
 
 def affiliate_reply_embed(
@@ -205,33 +226,52 @@ def affiliate_reply_embed(
     *,
     tone: str = "info",
     avatar_url: str | None = None,
+    author: str = AFFILIATE_AUTHOR,
+    footer: str = AFFILIATE_FOOTER,
+    color: int = AFFILIATE_GOLD,
 ) -> discord.Embed:
     """Gold ICA styling for the private replies. Same look as the panel."""
+    colors = affiliate_colors(color)
     embed = discord.Embed(
         title=(title or "Your affiliate link")[:256],
         description=(description or "")[:4096],
-        color=AFFILIATE_COLORS.get(tone, AFFILIATE_GOLD),
+        color=colors.get(tone, color),
     )
-    embed.set_footer(text=AFFILIATE_FOOTER)
-    embed.set_author(name=AFFILIATE_AUTHOR, icon_url=avatar_url) if avatar_url else embed.set_author(name=AFFILIATE_AUTHOR)
+    embed.set_footer(text=footer)
+    embed.set_author(name=author, icon_url=avatar_url) if avatar_url else embed.set_author(name=author)
     if avatar_url:
         embed.set_thumbnail(url=avatar_url)
     return embed
 
 
-def affiliate_embed(*, avatar_url: str | None = None, with_banner: bool = True) -> discord.Embed:
+def affiliate_embed(
+    *,
+    avatar_url: str | None = None,
+    with_banner: bool = True,
+    author: str = AFFILIATE_AUTHOR,
+    footer: str = AFFILIATE_FOOTER,
+    color: int = AFFILIATE_GOLD,
+    community_name: str = AFFILIATE_COMMUNITY_NAME,
+    banner: BannerAsset | None = None,
+) -> discord.Embed:
     embed = discord.Embed(
         title=AFFILIATE_TITLE,
         description=AFFILIATE_DESCRIPTION,
-        color=AFFILIATE_GOLD,
+        color=color,
     )
-    embed.add_field(name=AFFILIATE_PRIVACY_NAME, value=AFFILIATE_PRIVACY_TEXT, inline=False)
-    embed.set_footer(text=AFFILIATE_FOOTER)
+    embed.add_field(
+        name=AFFILIATE_PRIVACY_NAME,
+        value=affiliate_privacy_text(community_name),
+        inline=False,
+    )
+    embed.set_footer(text=footer)
     if avatar_url:
-        embed.set_author(name=AFFILIATE_AUTHOR, icon_url=avatar_url)
+        embed.set_author(name=author, icon_url=avatar_url)
     else:
-        embed.set_author(name=AFFILIATE_AUTHOR)
-    if with_banner:
+        embed.set_author(name=author)
+    if banner is not None and banner.image_url:
+        embed.set_image(url=banner.image_url)
+    elif with_banner and banner is None:
         embed.set_image(url=f"attachment://{AFFILIATE_BANNER_FILENAME}")
     return embed
 

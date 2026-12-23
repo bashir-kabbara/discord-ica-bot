@@ -20,16 +20,16 @@ from bot.affiliate import (
     is_affiliate_context,
     preferred_guild_ids,
 )
+from bot.branding import is_ica_guild
 from bot.config import Settings
 from bot.presentation import (
-    AFFILIATE_AUTHOR,
     AFFILIATE_BOT_NAME,
     AFFILIATE_BUTTON_ID,
-    AFFILIATE_FOOTER,
     AFFILIATE_LEGACY_MARKER,
     AFFILIATE_POINTER,
     AFFILIATE_POINTER_DELETE_AFTER,
     AFFILIATE_WRONG_CHANNEL,
+    affiliate_banner_asset,
     affiliate_banner_file,
     affiliate_embed,
     affiliate_reply_embed,
@@ -57,20 +57,27 @@ def build_affiliate_intents() -> discord.Intents:
 
 
 class AffiliateBot(discord.Client):
-    bot_display_name = AFFILIATE_BOT_NAME
-
     def __init__(self, settings: Settings, affiliate, reports: ReportService | None = None):
         super().__init__(intents=build_affiliate_intents())
         self.settings = settings
         self.affiliate = affiliate
         self.reports = reports or ReportService(clickup=None, list_id=None)
         self.report_channel_id = settings.report_channel_id
+        self.bot_display_name = settings.affiliate_bot_name or AFFILIATE_BOT_NAME
         self._resolved_affiliate_channel_id: str | None = None
         self.tree = app_commands.CommandTree(self)
         _register_commands(self)
 
+    def _ica_defaults(self) -> bool:
+        if self.settings.affiliate_skip_allowlist:
+            return False
+        return is_ica_guild(self.settings.guild_id)
+
+    def _affiliate_view(self) -> AffiliateView:
+        return AffiliateView(include_report=self.settings.report_button)
+
     async def setup_hook(self) -> None:
-        self.add_view(AffiliateView())
+        self.add_view(self._affiliate_view())
         if self.settings.guild_id:
             guild = discord.Object(id=int(self.settings.guild_id))
             self.tree.copy_global_to(guild=guild)
@@ -95,15 +102,25 @@ class AffiliateBot(discord.Client):
         await self._affiliate_pointer(message)
 
     def reply_embed(self, title: str, text: str, tone: str = "info") -> discord.Embed:
-        return self.branded(affiliate_reply_embed(title, text, tone=tone))
+        return self.branded(
+            affiliate_reply_embed(
+                title,
+                text,
+                tone=tone,
+                author=self.settings.affiliate_author,
+                footer=self.settings.affiliate_footer,
+                color=self.settings.affiliate_embed_color,
+            )
+        )
 
     def branded(self, embed: discord.Embed) -> discord.Embed:
         url = None
         if self.user is not None:
             avatar = getattr(self.user, "display_avatar", None)
             url = getattr(avatar, "url", None)
-        embed.set_footer(text=AFFILIATE_FOOTER)
-        embed.set_author(name=AFFILIATE_AUTHOR, icon_url=url) if url else embed.set_author(name=AFFILIATE_AUTHOR)
+        embed.set_footer(text=self.settings.affiliate_footer)
+        author = self.settings.affiliate_author
+        embed.set_author(name=author, icon_url=url) if url else embed.set_author(name=author)
         if url:
             embed.set_thumbnail(url=url)
         return embed
@@ -118,6 +135,7 @@ class AffiliateBot(discord.Client):
             affiliate_channel_id=self.settings.affiliate_channel_id,
             resolved_channel_id=self._resolved_affiliate_channel_id,
             is_dm=message.guild is None,
+            match_channel_name=self._ica_defaults(),
         )
 
     async def interaction_in_affiliate(self, interaction: discord.Interaction) -> bool:
@@ -138,10 +156,11 @@ class AffiliateBot(discord.Client):
             affiliate_channel_id=self.settings.affiliate_channel_id,
             resolved_channel_id=self._resolved_affiliate_channel_id,
             is_dm=interaction.guild is None,
+            match_channel_name=self._ica_defaults(),
         )
 
     async def send_affiliate_wrong_channel(self, interaction: discord.Interaction) -> None:
-        embed = self.branded(affiliate_reply_embed("Wrong channel", AFFILIATE_WRONG_CHANNEL, tone="warning"))
+        embed = self.reply_embed("Wrong channel", AFFILIATE_WRONG_CHANNEL, tone="warning")
         try:
             if interaction.response.is_done():
                 await interaction.followup.send(embed=embed, ephemeral=True)
@@ -164,13 +183,13 @@ class AffiliateBot(discord.Client):
             )
         except Exception:
             logger.error("affiliate lookup failed")
-            embed = self.branded(affiliate_reply_embed("Let's try that again", REPLY_ERROR, tone="error"))
+            embed = self.reply_embed("Let's try that again", REPLY_ERROR, tone="error")
             try:
                 await interaction.followup.send(embed=embed, ephemeral=True)
             except discord.HTTPException:
                 logger.error("failed to send affiliate link reply")
             return
-        embed = self.branded(affiliate_reply_embed(outcome.title, outcome.reply, tone=outcome.tone))
+        embed = self.reply_embed(outcome.title, outcome.reply, tone=outcome.tone)
         try:
             await interaction.followup.send(embed=embed, ephemeral=True)
         except discord.HTTPException:
@@ -191,12 +210,21 @@ class AffiliateBot(discord.Client):
         if channel is not None and hasattr(channel, "send"):
             self._resolved_affiliate_channel_id = str(channel.id)
             return channel
+        if not self._ica_defaults():
+            logger.warning(
+                "affiliate channel id %s is not available",
+                self.settings.affiliate_channel_id,
+            )
+            return None
         logger.warning(
             "affiliate channel id %s is not available; looking up #%s",
             self.settings.affiliate_channel_id,
             AFFILIATE_CHANNEL_NAME,
         )
-        guild_ids = preferred_guild_ids(self.settings.guild_id)
+        guild_ids = preferred_guild_ids(
+            self.settings.guild_id,
+            allow_ica_fallback=self._ica_defaults(),
+        )
         found = find_named_channel(self.guilds, AFFILIATE_CHANNEL_NAME, guild_ids)
         if found is None:
             found = await self._fetch_named_affiliate_channel(guild_ids)
@@ -262,13 +290,24 @@ class AffiliateBot(discord.Client):
 
     async def _install_affiliate_panel(self, channel) -> None:
         existing = await self._find_affiliate_panel(channel)
-        banner = affiliate_banner_file()
-        embed = affiliate_embed(avatar_url=avatar_url_from(self), with_banner=banner is not None)
-        view = AffiliateView()
+        banner_asset = affiliate_banner_asset(self.settings.affiliate_banner)
+        banner_file = affiliate_banner_file(self.settings.affiliate_banner)
+        embed = affiliate_embed(
+            avatar_url=avatar_url_from(self),
+            with_banner=banner_asset is not None,
+            author=self.settings.affiliate_author,
+            footer=self.settings.affiliate_footer,
+            color=self.settings.affiliate_embed_color,
+            community_name=self.settings.affiliate_community_name,
+            banner=banner_asset,
+        )
+        view = self._affiliate_view()
         if existing is not None:
             edit_args = dict(content=None, embed=embed, view=view)
-            if banner is not None:
-                edit_args["attachments"] = [banner]
+            if banner_file is not None:
+                edit_args["attachments"] = [banner_file]
+            elif self.settings.affiliate_banner == "":
+                edit_args["attachments"] = []
             try:
                 await existing.edit(**edit_args)
             except discord.HTTPException:
@@ -278,8 +317,8 @@ class AffiliateBot(discord.Client):
         else:
             try:
                 send_args = dict(embed=embed, view=view)
-                if banner is not None:
-                    send_args["file"] = banner
+                if banner_file is not None:
+                    send_args["file"] = banner_file
                 message = await channel.send(**send_args)
             except discord.HTTPException:
                 logger.exception("could not post affiliate panel")
@@ -313,7 +352,7 @@ class AffiliateBot(discord.Client):
     async def _affiliate_pointer(self, message: discord.Message) -> None:
         if message.type not in (discord.MessageType.default, discord.MessageType.reply):
             return
-        embed = self.branded(affiliate_reply_embed("Use the button", AFFILIATE_POINTER, tone="info"))
+        embed = self.reply_embed("Use the button", AFFILIATE_POINTER, tone="info")
         try:
             await message.reply(
                 embed=embed,

@@ -11,7 +11,6 @@ from bot.affiliate import REPLY_ERROR as AFFILIATE_REPLY_ERROR
 from bot.handler import REPLY_GENERIC_ERROR
 from bot.presentation import (
     AFFILIATE_BUTTON_ID,
-    affiliate_reply_embed,
     brand_for_client,
     embed_for_reply,
     make_embed,
@@ -228,9 +227,7 @@ class AffiliateEmailModal(discord.ui.Modal):
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         logger.error("affiliate modal failed")
-        embed = interaction.client.branded(
-            affiliate_reply_embed("Let's try that again", AFFILIATE_REPLY_ERROR, tone="error")
-        )
+        embed = interaction.client.reply_embed("Let's try that again", AFFILIATE_REPLY_ERROR, "error")
         try:
             if interaction.response.is_done():
                 await interaction.followup.send(embed=embed, ephemeral=True)
@@ -251,23 +248,34 @@ async def open_affiliate_modal(interaction: discord.Interaction) -> None:
 class AffiliateView(discord.ui.View):
     """Persistent panel button. custom_id stays stable across restarts."""
 
-    def __init__(self):
+    def __init__(self, *, include_report: bool = True):
         super().__init__(timeout=None)
+        self.add_item(_AffiliateGetButton())
+        if include_report:
+            self.add_item(_AffiliateReportButton())
 
-    @discord.ui.button(
-        label="Get my affiliate link",
-        style=discord.ButtonStyle.success,
-        custom_id=AFFILIATE_BUTTON_ID,
-        emoji="🔗",
-    )
-    async def get_link(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+
+class _AffiliateGetButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(
+            label="Get my affiliate link",
+            style=discord.ButtonStyle.success,
+            custom_id=AFFILIATE_BUTTON_ID,
+            emoji="🔗",
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
         await open_affiliate_modal(interaction)
 
-    @discord.ui.button(
-        label=REPORT_BUTTON_LABEL,
-        style=discord.ButtonStyle.secondary,
-        custom_id="aff:report",
-        emoji="🛠️",
-    )
-    async def report(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+
+class _AffiliateReportButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(
+            label=REPORT_BUTTON_LABEL,
+            style=discord.ButtonStyle.secondary,
+            custom_id="aff:report",
+            emoji="🛠️",
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
         await open_report_modal(interaction, "aff")
