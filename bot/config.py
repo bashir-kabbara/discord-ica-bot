@@ -5,26 +5,44 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from bot.branding import (
+    AFFILIATE_AUTHOR,
+    AFFILIATE_BOT_NAME,
+    AFFILIATE_COMMUNITY_NAME,
+    AFFILIATE_FOOTER,
+    AFFILIATE_GOLD,
+    BROADCAST_ALERTS_LABEL,
+    BROADCAST_AUTHOR,
+    BROADCAST_BOT_NAME,
+    BROADCAST_FOOTER,
+    BROADCAST_GOLD,
+    ICA_AFFILIATE_CHANNEL_ID,
+    ICA_BROADCAST_CHANNEL_ID,
+    ICA_BROADCAST_EXCLUDED_ROLE_IDS,
+    ICA_CREATORS_GUILD_ID,
+    REPORT_TASK_PREFIX,
+    banner_setting,
+    is_ica_guild,
+    parse_embed_color,
+)
+
 DEFAULT_USER_AGENT = "ica-discord-profitbuddy-bot/1.0"
 DEFAULT_AUDIT_PATH = "audit.jsonl"
 DEFAULT_RATE_LIMIT_MAX = 3
 DEFAULT_RATE_LIMIT_WINDOW_SECONDS = 600
 DEFAULT_ANTHROPIC_MODEL = "claude-haiku-4-5"
 # ICA Creators #get-personal-affiliate-link. Used only when BOT_MODE=affiliate.
-DEFAULT_AFFILIATE_CHANNEL_ID = "1582419838486188032"
+DEFAULT_AFFILIATE_CHANNEL_ID = ICA_AFFILIATE_CHANNEL_ID
 BOT_MODE_PROFITBUDDY = "profitbuddy"
 BOT_MODE_AFFILIATE = "affiliate"
 BOT_MODE_BROADCAST = "broadcast"
 # ICA Creators #content-breakdowns. Used only when BOT_MODE=broadcast.
-DEFAULT_BROADCAST_CHANNEL_ID = "1583525192737751242"
-DEFAULT_BROADCAST_GUILD_ID = "1577755767942029432"
+DEFAULT_BROADCAST_CHANNEL_ID = ICA_BROADCAST_CHANNEL_ID
+DEFAULT_BROADCAST_GUILD_ID = ICA_CREATORS_GUILD_ID
 # scalingpartner_86538 (Bachir). Testing default for posters and test recipients.
 DEFAULT_BROADCAST_POSTER_ID = "1481074752406814810"
 # Creator Manager and Content Manager-admin. Live sends skip members with these roles.
-DEFAULT_BROADCAST_EXCLUDED_ROLE_IDS = (
-    "1579886919616041061",
-    "1582439061954498640",
-)
+DEFAULT_BROADCAST_EXCLUDED_ROLE_IDS = ICA_BROADCAST_EXCLUDED_ROLE_IDS
 DEFAULT_BROADCAST_DM_DELAY_SECONDS = 15.0
 DEFAULT_BROADCAST_DM_JITTER_SECONDS = 10.0
 DEFAULT_BROADCAST_BATCH_SIZE = 10
@@ -72,6 +90,22 @@ class Settings:
     clickup_api_token: str | None = None
     clickup_report_list_id: str | None = None
     report_channel_id: str | None = None
+    clickup_reports_enabled: bool = True
+    report_task_prefix: str = REPORT_TASK_PREFIX
+    report_button: bool = True
+    affiliate_skip_allowlist: bool = False
+    affiliate_bot_name: str = AFFILIATE_BOT_NAME
+    affiliate_author: str = AFFILIATE_AUTHOR
+    affiliate_footer: str = AFFILIATE_FOOTER
+    affiliate_community_name: str = AFFILIATE_COMMUNITY_NAME
+    affiliate_embed_color: int = AFFILIATE_GOLD
+    affiliate_banner: str | None = None
+    broadcast_bot_name: str = BROADCAST_BOT_NAME
+    broadcast_author: str = BROADCAST_AUTHOR
+    broadcast_footer: str = BROADCAST_FOOTER
+    broadcast_alerts_label: str = BROADCAST_ALERTS_LABEL
+    broadcast_embed_color: int = BROADCAST_GOLD
+    broadcast_banner: str | None = None
 
     @property
     def secrets(self) -> tuple[str, ...]:
@@ -153,9 +187,45 @@ def _user_agent(env: dict[str, str]) -> str:
     return value
 
 
-def _affiliate_channel_id(env: dict[str, str]) -> str:
+def _optional_text(env: dict[str, str], name: str, default: str) -> str:
+    if name not in env:
+        return default
+    value = (env.get(name) or "").strip()
+    return value or default
+
+
+def _banner_env(env: dict[str, str], name: str) -> str | None:
+    if name not in env:
+        return None
+    return banner_setting(env.get(name))
+
+
+def _color_env(env: dict[str, str], name: str, default: int) -> int:
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return parse_embed_color(raw, name=name)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
+def _require_snowflake(env: dict[str, str], name: str, *, reason: str) -> str:
+    value = (env.get(name) or "").strip()
+    if not value:
+        raise ConfigError(f"{name} is required {reason}")
+    if not value.isdigit():
+        raise ConfigError(f"{name} must be a numeric Discord id")
+    return value
+
+
+def _affiliate_channel_id(env: dict[str, str], *, required: bool) -> str:
     value = (env.get("AFFILIATE_CHANNEL_ID") or "").strip()
     if not value:
+        if required:
+            raise ConfigError(
+                "AFFILIATE_CHANNEL_ID is required for a non-ICA affiliate deployment"
+            )
         return DEFAULT_AFFILIATE_CHANNEL_ID
     if not value.isdigit():
         raise ConfigError("AFFILIATE_CHANNEL_ID must be a numeric Discord channel id")
@@ -215,10 +285,20 @@ def _non_negative_float(env: dict[str, str], name: str, default: float) -> float
     return value
 
 
-def _snowflake_list(env: dict[str, str], name: str, default: tuple[str, ...]) -> tuple[str, ...]:
-    raw = env.get(name)
-    if raw is None or not str(raw).strip():
+def _snowflake_list(
+    env: dict[str, str],
+    name: str,
+    default: tuple[str, ...],
+    *,
+    allow_empty: bool = False,
+) -> tuple[str, ...]:
+    if name not in env:
         return default
+    raw = env.get(name)
+    if raw is None:
+        return default
+    if not str(raw).strip():
+        return () if allow_empty else default
     parsed: list[str] = []
     for piece in str(raw).split(","):
         item = piece.strip()
@@ -228,19 +308,25 @@ def _snowflake_list(env: dict[str, str], name: str, default: tuple[str, ...]) ->
             raise ConfigError(f"{name} must be comma-separated numeric Discord ids")
         if item not in parsed:
             parsed.append(item)
-    return tuple(parsed) or default
+    if parsed:
+        return tuple(parsed)
+    return () if allow_empty else default
 
 
-def _broadcast_channel_id(env: dict[str, str]) -> str:
+def _broadcast_channel_id(env: dict[str, str], *, required: bool) -> str:
     value = (env.get("BROADCAST_CHANNEL_ID") or "").strip()
     if not value:
+        if required:
+            raise ConfigError(
+                "BROADCAST_CHANNEL_ID is required for a non-ICA broadcast deployment"
+            )
         return DEFAULT_BROADCAST_CHANNEL_ID
     if not value.isdigit():
         raise ConfigError("BROADCAST_CHANNEL_ID must be a numeric Discord channel id")
     return value
 
 
-def _broadcast_guild_id(env: dict[str, str]) -> str:
+def _broadcast_guild_id(env: dict[str, str], *, required: bool) -> str:
     for name in ("BROADCAST_GUILD_ID", "DISCORD_GUILD_ID"):
         value = (env.get(name) or "").strip()
         if not value:
@@ -248,7 +334,39 @@ def _broadcast_guild_id(env: dict[str, str]) -> str:
         if not value.isdigit():
             raise ConfigError(f"{name} must be a numeric Discord id")
         return value
+    if required:
+        raise ConfigError(
+            "BROADCAST_GUILD_ID or DISCORD_GUILD_ID is required for a non-ICA broadcast deployment"
+        )
     return DEFAULT_BROADCAST_GUILD_ID
+
+
+def _configured_guild_id(env: dict[str, str]) -> str | None:
+    for name in ("BROADCAST_GUILD_ID", "DISCORD_GUILD_ID"):
+        value = (env.get(name) or "").strip()
+        if value:
+            return value
+    return None
+
+
+def _report_settings(env: dict[str, str]) -> dict:
+    enabled = _bool_env(env, "CLICKUP_REPORTS", True)
+    list_id = _optional_snowflake(env, "CLICKUP_REPORT_LIST_ID")
+    report_channel_id = (
+        _optional_snowflake(env, "REPORT_CHANNEL_ID")
+        or _optional_snowflake(env, "DISCORD_LOG_CHANNEL_ID")
+    )
+    button = _bool_env(env, "REPORT_BUTTON", True)
+    if not enabled and not report_channel_id:
+        button = False if "REPORT_BUTTON" not in env else button
+    return {
+        "clickup_api_token": _optional(env, "CLICKUP_API_TOKEN"),
+        "clickup_report_list_id": list_id,
+        "report_channel_id": report_channel_id,
+        "clickup_reports_enabled": enabled,
+        "report_task_prefix": _optional_text(env, "REPORT_TASK_PREFIX", REPORT_TASK_PREFIX),
+        "report_button": button,
+    }
 
 
 def resolve_broadcast_log_path(env: dict[str, str], *, data_dir: str = "/data") -> str:
@@ -309,20 +427,18 @@ def _load_profitbuddy_settings(env: dict[str, str]) -> Settings:
         ),
         anthropic_api_key=_optional(env, "ANTHROPIC_API_KEY"),
         anthropic_model=(env.get("ANTHROPIC_MODEL") or "").strip() or DEFAULT_ANTHROPIC_MODEL,
-        clickup_api_token=_optional(env, "CLICKUP_API_TOKEN"),
-        clickup_report_list_id=_optional_snowflake(env, "CLICKUP_REPORT_LIST_ID"),
-        report_channel_id=(
-            _optional_snowflake(env, "REPORT_CHANNEL_ID")
-            or _optional_snowflake(env, "DISCORD_LOG_CHANNEL_ID")
-        ),
         bot_mode=BOT_MODE_PROFITBUDDY,
+        **_report_settings(env),
     )
 
 
 def _load_broadcast_settings(env: dict[str, str]) -> Settings:
     """Third Railway service. Does not read ProfitBuddy, Anthropic, or affiliate settings."""
     log_path = resolve_broadcast_log_path(env)
-    guild_id = _broadcast_guild_id(env)
+    configured_guild = _configured_guild_id(env)
+    non_ica = configured_guild is not None and not is_ica_guild(configured_guild)
+    guild_id = _broadcast_guild_id(env, required=non_ica)
+    excluded_default = () if non_ica else DEFAULT_BROADCAST_EXCLUDED_ROLE_IDS
     return Settings(
         discord_bot_token=_required(env, "DISCORD_BOT_TOKEN"),
         channel_id="",
@@ -330,7 +446,7 @@ def _load_broadcast_settings(env: dict[str, str]) -> Settings:
         current_creators_path="",
         guild_id=guild_id,
         bot_mode=BOT_MODE_BROADCAST,
-        broadcast_channel_id=_broadcast_channel_id(env),
+        broadcast_channel_id=_broadcast_channel_id(env, required=non_ica),
         broadcast_guild_id=guild_id,
         broadcast_poster_ids=_snowflake_list(
             env, "BROADCAST_POSTER_IDS", (DEFAULT_BROADCAST_POSTER_ID,)
@@ -340,7 +456,10 @@ def _load_broadcast_settings(env: dict[str, str]) -> Settings:
             env, "BROADCAST_TEST_RECIPIENT_IDS", (DEFAULT_BROADCAST_POSTER_ID,)
         ),
         broadcast_excluded_role_ids=_snowflake_list(
-            env, "BROADCAST_EXCLUDED_ROLE_IDS", DEFAULT_BROADCAST_EXCLUDED_ROLE_IDS
+            env,
+            "BROADCAST_EXCLUDED_ROLE_IDS",
+            excluded_default,
+            allow_empty=True,
         ),
         broadcast_dm_delay_seconds=_non_negative_float(
             env, "BROADCAST_DM_DELAY_SECONDS", DEFAULT_BROADCAST_DM_DELAY_SECONDS
@@ -362,24 +481,48 @@ def _load_broadcast_settings(env: dict[str, str]) -> Settings:
         broadcast_pending_path=resolve_broadcast_pending_path(env, log_path),
         broadcast_optins_path=resolve_broadcast_optins_path(env, log_path),
         broadcast_optin_channel_id=_optional_snowflake(env, "BROADCAST_OPTIN_CHANNEL_ID"),
+        broadcast_bot_name=_optional_text(env, "BROADCAST_BOT_NAME", BROADCAST_BOT_NAME),
+        broadcast_author=_optional_text(env, "BROADCAST_AUTHOR", BROADCAST_AUTHOR),
+        broadcast_footer=_optional_text(env, "BROADCAST_FOOTER", BROADCAST_FOOTER),
+        broadcast_alerts_label=_optional_text(
+            env, "BROADCAST_ALERTS_LABEL", BROADCAST_ALERTS_LABEL
+        ),
+        broadcast_embed_color=_color_env(env, "BROADCAST_EMBED_COLOR", BROADCAST_GOLD),
+        broadcast_banner=_banner_env(env, "BROADCAST_BANNER"),
     )
 
 
 def _load_affiliate_settings(env: dict[str, str]) -> Settings:
     """Second Railway service. Does not read ProfitBuddy or Anthropic settings."""
+    skip_allowlist = _bool_env(env, "AFFILIATE_SKIP_ALLOWLIST", False)
+    guild_id = _optional_snowflake(env, "DISCORD_GUILD_ID")
+    non_ica = skip_allowlist or (guild_id is not None and not is_ica_guild(guild_id))
+    if non_ica and not guild_id:
+        raise ConfigError(
+            "DISCORD_GUILD_ID is required for a non-ICA affiliate deployment"
+        )
+    creators_path = (
+        (env.get("CURRENT_CREATORS_PATH") or "").strip()
+        if skip_allowlist
+        else _required(env, "CURRENT_CREATORS_PATH")
+    )
     return Settings(
         discord_bot_token=_required(env, "DISCORD_BOT_TOKEN"),
         channel_id="",
         profitbuddy_api_key="",
-        current_creators_path=_required(env, "CURRENT_CREATORS_PATH"),
-        guild_id=_optional_snowflake(env, "DISCORD_GUILD_ID"),
+        current_creators_path=creators_path,
+        guild_id=guild_id,
         bot_mode=BOT_MODE_AFFILIATE,
-        affiliate_channel_id=_affiliate_channel_id(env),
+        affiliate_channel_id=_affiliate_channel_id(env, required=non_ica),
         affiliate_lookup_url=_optional(env, "AFFILIATE_LOOKUP_URL"),
-        clickup_api_token=_optional(env, "CLICKUP_API_TOKEN"),
-        clickup_report_list_id=_optional_snowflake(env, "CLICKUP_REPORT_LIST_ID"),
-        report_channel_id=(
-            _optional_snowflake(env, "REPORT_CHANNEL_ID")
-            or _optional_snowflake(env, "DISCORD_LOG_CHANNEL_ID")
+        affiliate_skip_allowlist=skip_allowlist,
+        affiliate_bot_name=_optional_text(env, "AFFILIATE_BOT_NAME", AFFILIATE_BOT_NAME),
+        affiliate_author=_optional_text(env, "AFFILIATE_AUTHOR", AFFILIATE_AUTHOR),
+        affiliate_footer=_optional_text(env, "AFFILIATE_FOOTER", AFFILIATE_FOOTER),
+        affiliate_community_name=_optional_text(
+            env, "AFFILIATE_COMMUNITY_NAME", AFFILIATE_COMMUNITY_NAME
         ),
+        affiliate_embed_color=_color_env(env, "AFFILIATE_EMBED_COLOR", AFFILIATE_GOLD),
+        affiliate_banner=_banner_env(env, "AFFILIATE_BANNER"),
+        **_report_settings(env),
     )

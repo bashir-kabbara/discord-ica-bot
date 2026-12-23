@@ -49,19 +49,21 @@ A normal message in that channel does not look anything up. The bot points at th
 
 Only an email on the current-creator allowlist gets a link. The allowlist is the same file ProfitBuddy uses (`CURRENT_CREATORS_PATH`), read again on every lookup, aliases included. Anyone else sees: "I couldn't find an active creator with that email; double-check the email you use on SideShift or ask the team." The bot looks up the one email they typed. It does not invite anyone, and it does not look up a second person.
 
+A second community can skip that allowlist with `AFFILIATE_SKIP_ALLOWLIST=true`. Then `CURRENT_CREATORS_PATH` is not required, the SideShift allowlist is never read, and the lookup endpoint decides eligibility: `found: true` shows that person's link, `found: false` is refused, and a fallback link is never displayed.
+
 The lookup is a Google Apps Script web app. `AFFILIATE_LOOKUP_URL` is the full URL, including `?key=`. That value is a secret and is never logged. The bot POSTs `{"email": "<canonical email>"}` and follows the 302 to `script.googleusercontent.com`. The JSON field `affiliate_link` is shown only when `found` is true. A `found: false` response includes a generic fallback link, and that fallback is thrown away. HTTP errors and timeouts become "try again in a few minutes", never a raw error. If `AFFILIATE_LOOKUP_URL` is unset, the bot logs a warning, stays up, and says affiliate links are temporarily unavailable.
 
 Each Discord user gets 5 lookups per 10 minutes. That includes emails that are not on the list, so the channel cannot be used to enumerate creators.
 
-The channel id defaults to `1582419838486188032` in the ICA Creators server (`1577755767942029432`). Set `AFFILIATE_CHANNEL_ID` to point somewhere else. If that id cannot be fetched, the bot looks up a text channel named `get-personal-affiliate-link`, preferring `DISCORD_GUILD_ID` and then the ICA Creators server.
+The channel id defaults to `1582419838486188032` in the ICA Creators server (`1577755767942029432`). Set `AFFILIATE_CHANNEL_ID` to point somewhere else. If that id cannot be fetched, the bot looks up a text channel named `get-personal-affiliate-link`, preferring `DISCORD_GUILD_ID` and then the ICA Creators server. A non-ICA deployment (`DISCORD_GUILD_ID` set to another server, or `AFFILIATE_SKIP_ALLOWLIST=true`) must set both `DISCORD_GUILD_ID` and `AFFILIATE_CHANNEL_ID`. It does not fall back to the ICA guild or channel, and it does not match the ICA channel name.
 
-Invite this application with scopes `bot` and `applications.commands`, and permission integer `93184`:
+Invite this application with scopes `bot` and `applications.commands`, and permission integer `2251799813778432`:
 
 ```
-https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot%20applications.commands&permissions=93184
+https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot%20applications.commands&permissions=2251799813778432
 ```
 
-That integer is View Channel, Send Messages, Embed Links, Read Message History, and Manage Messages. Manage Messages pins the panel and deletes plain messages. Without it, the panel is still posted and the hint still appears. Do not grant Administrator. No thread permissions are required.
+That integer is View Channel, Send Messages, Embed Links, Read Message History, Manage Messages, and Pin Messages. Discord now requires Pin Messages to pin the panel; Manage Messages alone is not enough. Manage Messages still deletes plain messages. Without pin permission, the panel is still posted and the hint still appears. Do not grant Administrator. No thread permissions are required.
 
 Privileged gateway intents: turn **Message Content Intent** on. Server Members Intent and Presence Intent stay off. The process requests only the Guilds, Guild Messages, and Message Content intents.
 
@@ -73,10 +75,17 @@ Env vars for this service:
 | --- | --- | --- |
 | `BOT_MODE` | yes | `affiliate` |
 | `DISCORD_BOT_TOKEN` | yes | Token from the ICA Affiliate Link Helper application |
-| `CURRENT_CREATORS_PATH` | yes | Same allowlist JSON the ProfitBuddy bot reads |
+| `CURRENT_CREATORS_PATH` | yes, unless skip | Same allowlist JSON the ProfitBuddy bot reads. Not required when `AFFILIATE_SKIP_ALLOWLIST=true` |
+| `AFFILIATE_SKIP_ALLOWLIST` | no | Default `false`. `true` lets the lookup endpoint decide who is eligible |
 | `AFFILIATE_LOOKUP_URL` | no | Full Apps Script URL, including `?key=`. Secret. If empty, replies say the feature is temporarily unavailable |
-| `AFFILIATE_CHANNEL_ID` | no | Default `1582419838486188032` |
-| `DISCORD_GUILD_ID` | no | Set to `1577755767942029432` so the slash command syncs immediately |
+| `AFFILIATE_CHANNEL_ID` | no | Default `1582419838486188032`. Required for a non-ICA deployment |
+| `DISCORD_GUILD_ID` | no | Set to `1577755767942029432` so the slash command syncs immediately. Required for a non-ICA deployment |
+| `AFFILIATE_BOT_NAME` | no | Default `ICA Affiliate Link Helper` |
+| `AFFILIATE_AUTHOR` | no | Default `Inner Circle Academy` |
+| `AFFILIATE_FOOTER` | no | Default `ICA Affiliate Link Helper • Inner Circle Academy` |
+| `AFFILIATE_COMMUNITY_NAME` | no | Replaces `Inner Circle Academy` in the panel privacy line. Default `Inner Circle Academy` |
+| `AFFILIATE_EMBED_COLOR` | no | Hex color. Default `F2B632` |
+| `AFFILIATE_BANNER` | no | Unset keeps `assets/affiliate_banner.jpg`. `none` or empty hides the banner. A path or `https://` URL uses that image |
 
 `PROFITBUDDY_API_KEY`, `DISCORD_CHANNEL_ID`, and `ANTHROPIC_API_KEY` are not read in this mode.
 
@@ -106,13 +115,13 @@ Who may post is `BROADCAST_POSTER_IDS`, comma-separated Discord user ids. The de
 
 Scheduled sends, sending to one group, and reminding people who did not react are not part of this bot.
 
-Invite this application with the `bot` and `applications.commands` scopes and permission integer `125952`:
+Invite this application with the `bot` and `applications.commands` scopes and permission integer `2251799813811200`:
 
 ```
-https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot%20applications.commands&permissions=125952
+https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot%20applications.commands&permissions=2251799813811200
 ```
 
-That integer is View Channel, Send Messages, Manage Messages, Embed Links, Attach Files, and Read Message History. Attach Files is what re-uploads images, videos, and other files. Manage Messages is what pins the opt-in panel. Do not grant Administrator. The bot does not need Mention Everyone.
+That integer is View Channel, Send Messages, Manage Messages, Pin Messages, Embed Links, Attach Files, and Read Message History. Attach Files is what re-uploads images, videos, and other files. Pin Messages is what pins the opt-in panel. Manage Messages alone no longer grants pin rights. Do not grant Administrator. The bot does not need Mention Everyone.
 
 Privileged gateway intents: turn **Message Content Intent** and **Server Members Intent** on. Presence Intent stays off. The process requests Guilds, Guild Messages, Message Content, and Server Members. Server Members Intent has to be saved on the Bot page of this application or a live send refuses to go out. Test mode still previews without it.
 
@@ -124,12 +133,18 @@ Env vars for this service:
 | --- | --- | --- |
 | `BOT_MODE` | yes | `broadcast` |
 | `DISCORD_BOT_TOKEN` | yes | Token from the ICA Broadcast Bot application |
-| `BROADCAST_CHANNEL_ID` | no | Default `1583525192737751242` (`#content-breakdowns`). `DISCORD_CHANNEL_ID` is not read |
-| `BROADCAST_GUILD_ID` | no | Default `1577755767942029432`. `DISCORD_GUILD_ID` is used when this is unset |
+| `BROADCAST_CHANNEL_ID` | no | Default `1583525192737751242` (`#content-breakdowns`). `DISCORD_CHANNEL_ID` is not read. Required when the guild is not ICA Creators |
+| `BROADCAST_GUILD_ID` | no | Default `1577755767942029432`. `DISCORD_GUILD_ID` is used when this is unset. A non-ICA guild does not fall back to ICA channel or role ids |
 | `BROADCAST_POSTER_IDS` | no | Comma-separated user ids. Default `1481074752406814810`. Add Luke `1579574759614845080`, Daryl, and Ammy here |
 | `BROADCAST_TEST_MODE` | no | Default `true`. `false` sends to opted-in guild members |
 | `BROADCAST_TEST_RECIPIENT_IDS` | no | The only recipients while test mode is on. Default `1481074752406814810` |
-| `BROADCAST_EXCLUDED_ROLE_IDS` | no | Managing roles skipped on a live send. Default Creator Manager `1579886919616041061` and Content Manager-admin `1582439061954498640` |
+| `BROADCAST_EXCLUDED_ROLE_IDS` | no | Managing roles skipped on a live send. Default Creator Manager `1579886919616041061` and Content Manager-admin `1582439061954498640`. An explicit empty value means no excluded roles. A non-ICA guild defaults to none |
+| `BROADCAST_BOT_NAME` | no | Default `ICA Broadcast Bot` |
+| `BROADCAST_AUTHOR` | no | Default `ICA Broadcast Bot` |
+| `BROADCAST_FOOTER` | no | Default `ICA Broadcast Bot • Inner Circle Academy` |
+| `BROADCAST_ALERTS_LABEL` | no | Replaces `ICA DM alerts` in the opt-in confirmation. Default `ICA DM alerts` |
+| `BROADCAST_EMBED_COLOR` | no | Hex color. Default `F2B632` |
+| `BROADCAST_BANNER` | no | Unset keeps `assets/broadcast_banner.jpg`. `none` or empty hides the banner. A path or `https://` URL uses that image |
 | `BROADCAST_OPTIN_CHANNEL_ID` | no | If set, reuse and pin the DM alerts panel in this channel on startup |
 | `BROADCAST_OPTINS_PATH` | no | Opt-in store. Default is `broadcast_optins.json` beside the log |
 | `BROADCAST_DM_DELAY_SECONDS` | no | Base pause between DMs. Default `15` |
@@ -395,10 +410,25 @@ The ProfitBuddy, Affiliate and Base panels each have a **🛠️ Report a proble
 
 A report goes to:
 
-- ClickUp, as a task titled `[Discord report] <bot name>: ...` in **Inner Circle Academy Tech Request** (list `901414426097`, change with `CLICKUP_REPORT_LIST_ID`), when `CLICKUP_API_TOKEN` is set. The task has the bot name, the reporter's Discord name and id, the email they gave, a link to the channel, and what they wrote.
+- ClickUp, as a task titled `[Discord report] <bot name>: ...` in **Inner Circle Academy Tech Request** (list `901414426097`, change with `CLICKUP_REPORT_LIST_ID`), when `CLICKUP_API_TOKEN` is set. The task has the bot name, the reporter's Discord name and id, the email they gave, a link to the channel, and what they wrote. Change the title prefix with `REPORT_TASK_PREFIX`. Set `CLICKUP_REPORTS=false` to skip ClickUp and keep reports on Discord only.
 - The staff channel `REPORT_CHANNEL_ID` (default `DISCORD_LOG_CHANNEL_ID`), as an embed with the ClickUp link.
 
 The creator sees "Thanks, your report is with the tech team". They never see the ClickUp link. If neither destination works, they are told to message their Creator Manager in #contact-your-manager. Each person can send 3 reports an hour. Each report writes an audit line with `action=report`.
+
+`REPORT_BUTTON=false` hides the button. If ClickUp is disabled and no staff channel is set, the button is hidden unless `REPORT_BUTTON=true`.
+
+## Second community (RBC) checklist
+
+ICA services keep the defaults above when the new variables are unset. A second community, such as Robby Blanchard / Commission Hero (RBC), needs its own isolated copies:
+
+1. Separate Discord applications and tokens for the affiliate bot and, if used, the broadcast bot. Do not reuse ICA tokens.
+2. Separate Apps Script deployment for affiliate lookup. Point it only at the `Robby` tab. Do not fall back to the ICA tab.
+3. Separate Railway services and `/data` volumes. Do not share ICA `CURRENT_CREATORS_PATH`, broadcast logs, or opt-in files.
+4. Affiliate: `BOT_MODE=affiliate`, `AFFILIATE_SKIP_ALLOWLIST=true`, that community's `DISCORD_GUILD_ID`, `AFFILIATE_CHANNEL_ID`, and `AFFILIATE_LOOKUP_URL`. Set the branding variables. RBC art ships as `assets/rbc_affiliate_banner.jpg`.
+5. Broadcast: `BOT_MODE=broadcast`, that community's `BROADCAST_GUILD_ID` and `BROADCAST_CHANNEL_ID`, its own `BROADCAST_POSTER_IDS`, and `BROADCAST_EXCLUDED_ROLE_IDS=` if there are no managing roles to skip. Set the broadcast branding variables. RBC art ships as `assets/rbc_broadcast_banner.jpg`. Grant **Pin Messages** as well as Manage Messages so `/broadcast-panel` can pin.
+6. Reports: set `CLICKUP_REPORTS=false` unless that community has its own ClickUp list, or set `CLICKUP_REPORT_LIST_ID` and `REPORT_TASK_PREFIX`. Point `REPORT_CHANNEL_ID` at that community's staff channel.
+
+A non-ICA guild or `AFFILIATE_SKIP_ALLOWLIST=true` never silently uses ICA guild, channel, or managing-role ids. Missing required ids fail at startup.
 
 ## Base Access Helper (BOT_MODE=base)
 

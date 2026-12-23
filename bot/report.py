@@ -21,14 +21,13 @@ from dataclasses import dataclass
 import discord
 
 from bot.audit import AuditEvent, utc_now
+from bot.branding import DEFAULT_REPORT_LIST_ID, REPORT_TASK_PREFIX
 from bot.clickup import ClickUpClient, CreatedTask
 from bot.parse import extract_emails
 from bot.ratelimit import RateLimiter
 
 logger = logging.getLogger(__name__)
 
-# ClickUp list "Inner Circle Academy Tech Request" (space ScalingPartner.io).
-DEFAULT_REPORT_LIST_ID = "901414426097"
 REPORT_RATE_MAX = 3
 REPORT_RATE_WINDOW_SECONDS = 60 * 60
 REPORT_BUTTON_LABEL = "Report a problem"
@@ -65,11 +64,12 @@ def clean_email(raw: str) -> str | None:
     return found[0] if found else None
 
 
-def report_task_name(report: TechReport) -> str:
+def report_task_name(report: TechReport, prefix: str = REPORT_TASK_PREFIX) -> str:
     first = " ".join((report.message or "").split())
     if len(first) > 70:
         first = first[:67].rstrip() + "..."
-    return f"[Discord report] {report.bot_name}: {first or 'problem reported'}"
+    label = (prefix or REPORT_TASK_PREFIX).strip() or REPORT_TASK_PREFIX
+    return f"{label} {report.bot_name}: {first or 'problem reported'}"
 
 
 def report_markdown(report: TechReport) -> str:
@@ -99,10 +99,12 @@ class ReportService:
         list_id: str | None,
         audit=None,
         limiter: RateLimiter | None = None,
+        task_prefix: str = REPORT_TASK_PREFIX,
     ):
         self._clickup = clickup
         self._list_id = (list_id or "").strip() or None
         self._audit = audit
+        self._task_prefix = (task_prefix or "").strip() or REPORT_TASK_PREFIX
         self._limiter = limiter or RateLimiter(
             max_actions=REPORT_RATE_MAX, window_seconds=REPORT_RATE_WINDOW_SECONDS
         )
@@ -120,7 +122,7 @@ class ReportService:
         try:
             created = self._clickup.create_task(
                 self._list_id,
-                name=report_task_name(report),
+                name=report_task_name(report, self._task_prefix),
                 markdown=report_markdown(report),
             )
         except Exception:
@@ -275,6 +277,25 @@ async def open_report_modal(interaction: discord.Interaction, custom_prefix: str
     await interaction.response.send_modal(ReportModal(client.bot_display_name, custom_prefix))
 
 
-def build_report_service(*, token: str | None, list_id: str | None, audit=None) -> ReportService:
+def build_report_service(
+    *,
+    token: str | None,
+    list_id: str | None,
+    audit=None,
+    enabled: bool = True,
+    task_prefix: str = REPORT_TASK_PREFIX,
+) -> ReportService:
+    if not enabled:
+        return ReportService(
+            clickup=None,
+            list_id=None,
+            audit=audit,
+            task_prefix=task_prefix,
+        )
     clickup = ClickUpClient(token) if (token or "").strip() else None
-    return ReportService(clickup=clickup, list_id=list_id or DEFAULT_REPORT_LIST_ID, audit=audit)
+    return ReportService(
+        clickup=clickup,
+        list_id=list_id or DEFAULT_REPORT_LIST_ID,
+        audit=audit,
+        task_prefix=task_prefix,
+    )

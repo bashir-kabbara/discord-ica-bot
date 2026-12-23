@@ -102,6 +102,16 @@ def test_default_report_list_is_the_ica_tech_request_list():
     assert DEFAULT_REPORT_LIST_ID == "901414426097"
     assert service.clickup_enabled is False
     assert build_report_service(token="pk_x", list_id=None).clickup_enabled is True
+    custom = build_report_service(
+        token="pk_x",
+        list_id="123",
+        enabled=True,
+        task_prefix="[RBC report]",
+    )
+    assert custom.clickup_enabled is True
+    disabled = build_report_service(token="pk_x", list_id="123", enabled=False)
+    assert disabled.clickup_enabled is False
+    assert report_task_name(_report(), "[RBC report]").startswith("[RBC report] ProfitBuddy")
 
 
 class _FakeClickUp:

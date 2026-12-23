@@ -70,15 +70,22 @@ def build_runtime(settings: Settings):
     """The Discord client for this process. Does not connect."""
     if settings.bot_mode == BOT_MODE_BROADCAST:
         return BroadcastBot(settings)
-    allowlist = AllowlistStore(settings.current_creators_path)
     if settings.bot_mode == BOT_MODE_AFFILIATE:
+        allowlist = (
+            None
+            if settings.affiliate_skip_allowlist
+            else AllowlistStore(settings.current_creators_path)
+        )
         affiliate = build_affiliate_service(settings, allowlist)
         affiliate.warn_if_unconfigured()
         reports = build_report_service(
             token=settings.clickup_api_token,
             list_id=settings.clickup_report_list_id,
+            enabled=settings.clickup_reports_enabled,
+            task_prefix=settings.report_task_prefix,
         )
         return AffiliateBot(settings, affiliate, reports=reports)
+    allowlist = AllowlistStore(settings.current_creators_path)
     client = ProfitBuddyClient(
         api_key=settings.profitbuddy_api_key,
         user_agent=settings.user_agent,
@@ -97,6 +104,8 @@ def build_runtime(settings: Settings):
         token=settings.clickup_api_token,
         list_id=settings.clickup_report_list_id,
         audit=audit,
+        enabled=settings.clickup_reports_enabled,
+        task_prefix=settings.report_task_prefix,
     )
     assistant = None
     if settings.anthropic_api_key:
