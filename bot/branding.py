@@ -134,6 +134,11 @@ def resolve_banner(
     loaded = load_banner_file(path)
     if loaded is not None:
         return loaded
+    if not path.is_absolute():
+        repo_path = Path(__file__).resolve().parent.parent / path
+        loaded = load_banner_file(repo_path)
+        if loaded is not None:
+            return loaded
     return None
 
 

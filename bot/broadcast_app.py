@@ -69,7 +69,7 @@ from bot.broadcast import (
 from bot.broadcast_store import BroadcastLog, OptInStore, PendingBroadcasts
 from bot.branding import broadcast_optin_confirmation
 from bot.config import BOT_MODE_BROADCAST, Settings
-from bot.presentation import avatar_url_from
+from bot.presentation import avatar_url_from, pin_panel_message
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +104,8 @@ class PreviewContext:
 
 # View Channel, Send Messages, Manage Messages, Embed Links, Attach Files, Read Message History.
 # Manage Messages is what lets the bot pin the opt-in panel.
-BROADCAST_BOT_PERMISSIONS = 125952
+# Includes Pin Messages. Discord split that flag from Manage Messages.
+BROADCAST_BOT_PERMISSIONS = 2251799813811200
 BROADCAST_OAUTH_SCOPES = ("bot", "applications.commands")
 
 
@@ -1447,12 +1448,14 @@ class BroadcastBot(discord.Client):
             edit_args = {"content": None, "embed": embed, "view": view}
             if files:
                 edit_args["attachments"] = files
+            elif banner_file is None and banner_url is None:
+                edit_args["attachments"] = []
             try:
-                await existing.edit(**edit_args)
+                edited = await existing.edit(**edit_args)
             except discord.HTTPException:
                 logger.exception("could not update the opt-in panel")
                 return False
-            message = existing
+            message = edited if edited is not None else existing
         else:
             send_args = {"embed": embed, "view": view, "allowed_mentions": NO_MENTIONS}
             if files:
@@ -1462,17 +1465,12 @@ class BroadcastBot(discord.Client):
             except discord.HTTPException:
                 logger.exception("could not post the opt-in panel")
                 return False
-        if getattr(message, "pinned", False):
-            return True
-        pin = getattr(message, "pin", None)
-        if not callable(pin):
-            return True
-        try:
-            await pin(reason="DM alerts opt-in")
-        except discord.Forbidden:
-            logger.warning("cannot pin the opt-in panel; grant Manage Messages")
-        except discord.HTTPException:
-            logger.warning("could not pin the opt-in panel")
+        await pin_panel_message(
+            message,
+            channel,
+            label="opt-in panel",
+            reason="DM alerts opt-in",
+        )
         return True
 
 

@@ -172,14 +172,21 @@ AFFILIATE_COLORS = {
 }
 
 AFFILIATE_TITLE = "\U0001f517  Get your personal affiliate link"
-AFFILIATE_DESCRIPTION = (
+AFFILIATE_REPORT_LINE = "Something not working? Tap \U0001f6e0\ufe0f **Report a problem**."
+AFFILIATE_DESCRIPTION_BASE = (
     "Your SideShift affiliate link is **yours alone**, so I send it privately.\n\n"
     "1\ufe0f\u20e3  Tap **Get my affiliate link** below\n"
     "2\ufe0f\u20e3  Enter the email you use with SideShift\n"
     "3\ufe0f\u20e3  Get your private link, visible only to you \u2728\n\n"
-    "Prefer typing? Use `/affiliate-link`.\n\n"
-    "Something not working? Tap \U0001f6e0\ufe0f **Report a problem**."
+    "Prefer typing? Use `/affiliate-link`."
 )
+AFFILIATE_DESCRIPTION = f"{AFFILIATE_DESCRIPTION_BASE}\n\n{AFFILIATE_REPORT_LINE}"
+
+
+def affiliate_panel_description(*, include_report: bool = True) -> str:
+    if include_report:
+        return AFFILIATE_DESCRIPTION
+    return AFFILIATE_DESCRIPTION_BASE
 AFFILIATE_PRIVACY_NAME = "\U0001f512  Private by design"
 AFFILIATE_PRIVACY_TEXT = affiliate_privacy_text()
 AFFILIATE_POINTER = (
@@ -253,10 +260,11 @@ def affiliate_embed(
     color: int = AFFILIATE_GOLD,
     community_name: str = AFFILIATE_COMMUNITY_NAME,
     banner: BannerAsset | None = None,
+    include_report: bool = True,
 ) -> discord.Embed:
     embed = discord.Embed(
         title=AFFILIATE_TITLE,
-        description=AFFILIATE_DESCRIPTION,
+        description=affiliate_panel_description(include_report=include_report),
         color=color,
     )
     embed.add_field(
@@ -278,3 +286,42 @@ def affiliate_embed(
 
 def brand_for_client(client, embed: discord.Embed) -> discord.Embed:
     return apply_avatar(embed, avatar_url_from(client))
+
+
+async def pin_panel_message(message, channel, *, label: str, reason: str | None = None) -> None:
+    """Pin a panel. Discord now requires Pin Messages, which Manage Messages no longer grants."""
+    import logging
+
+    import discord
+
+    logger = logging.getLogger(__name__)
+    if getattr(message, "pinned", False):
+        return
+    guild = getattr(channel, "guild", None) or getattr(message, "guild", None)
+    me = getattr(guild, "me", None)
+    perms_for = getattr(channel, "permissions_for", None)
+    if me is not None and callable(perms_for):
+        try:
+            perms = perms_for(me)
+        except Exception:
+            perms = None
+        if perms is not None and not bool(getattr(perms, "pin_messages", False)):
+            logger.warning(
+                "cannot pin the %s in channel %s; grant Pin Messages. "
+                "Manage Messages alone is no longer enough",
+                label,
+                getattr(channel, "id", "?"),
+            )
+    pin = getattr(message, "pin", None)
+    if not callable(pin):
+        logger.warning("could not pin the %s; message has no pin method", label)
+        return
+    try:
+        await pin(reason=reason or label)
+    except discord.Forbidden:
+        logger.warning(
+            "cannot pin the %s; grant Pin Messages. Manage Messages alone is no longer enough",
+            label,
+        )
+    except discord.HTTPException:
+        logger.warning("could not pin the %s", label)

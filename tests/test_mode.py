@@ -120,8 +120,10 @@ def test_affiliate_invite_permissions_and_intents_are_minimal():
         manage_messages=True,
         embed_links=True,
         read_message_history=True,
+        pin_messages=True,
     )
-    assert permissions.value == AFFILIATE_BOT_PERMISSIONS == 93184
+    assert permissions.value == AFFILIATE_BOT_PERMISSIONS == 2251799813778432
+    assert permissions.pin_messages is True
     assert permissions.create_public_threads is False
     assert permissions.send_messages_in_threads is False
     assert permissions.administrator is False

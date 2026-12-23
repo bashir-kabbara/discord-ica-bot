@@ -388,3 +388,210 @@ def test_broadcast_custom_community_emits_no_ica_copy(tmp_path):
     dm = delivered[0]
     _assert_no_ica(_blob(dm, dm.get("embeds"), dm.get("files"), dm.get("content")))
     assert dm["embeds"][0].footer.text.startswith("RBC Broadcast Bot • Commission Hero")
+
+
+def test_affiliate_panel_omits_report_copy_when_button_is_hidden():
+    from bot.presentation import AFFILIATE_DESCRIPTION, affiliate_embed
+
+    shown = affiliate_embed()
+    hidden = affiliate_embed(include_report=False)
+    assert shown.description == AFFILIATE_DESCRIPTION
+    assert "Report a problem" in shown.description
+    assert "Report a problem" not in hidden.description
+    assert "Get my affiliate link" in hidden.description
+
+    settings = load_settings(_affiliate_env(REPORT_BUTTON="false", AFFILIATE_BANNER="none"))
+    assert settings.report_button is False
+    from bot.__main__ import build_runtime
+
+    bot = build_runtime(settings)
+    bot._connection.user = SimpleNamespace(
+        id=7,
+        display_avatar=SimpleNamespace(url="https://cdn.discordapp.com/embed/avatars/0.png"),
+    )
+    channel = PanelChannel(int(RBC_AFFILIATE_CHANNEL), "affiliate-links", bot.user)
+    asyncio.run(bot._install_affiliate_panel(channel))
+    panel = channel.sent[0]
+    assert "Report a problem" not in (panel.embed.description or "")
+    assert [child.custom_id for child in panel.components[0].children] == ["aff:get"]
+
+
+def test_rbc_banner_assets_load_and_refresh_existing_panels(tmp_path):
+    from bot.branding import resolve_banner
+    from bot.broadcast import broadcast_banner_asset, broadcast_banner_payload
+    from bot.presentation import affiliate_banner_asset, affiliate_banner_file
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "assets"
+    affiliate_asset = resolve_banner(
+        "assets/rbc_affiliate_banner.jpg",
+        default_path=root / "affiliate_banner.jpg",
+        default_filename="affiliate_banner.jpg",
+    )
+    broadcast_asset = resolve_banner(
+        "assets/rbc_broadcast_banner.jpg",
+        default_path=root / "broadcast_banner.jpg",
+        default_filename="broadcast_banner.jpg",
+    )
+    assert affiliate_asset is not None and affiliate_asset.filename == "rbc_affiliate_banner.jpg"
+    assert broadcast_asset is not None and broadcast_asset.filename == "rbc_broadcast_banner.jpg"
+    assert affiliate_asset.data and affiliate_asset.data[:2] == b"\xff\xd8"
+    assert broadcast_asset.data and broadcast_asset.data[:2] == b"\xff\xd8"
+    assert affiliate_banner_asset("assets/rbc_affiliate_banner.jpg").filename == "rbc_affiliate_banner.jpg"
+    assert broadcast_banner_asset("assets/rbc_broadcast_banner.jpg").filename == "rbc_broadcast_banner.jpg"
+    assert affiliate_banner_file("assets/rbc_affiliate_banner.jpg").filename == "rbc_affiliate_banner.jpg"
+    assert broadcast_banner_payload("assets/rbc_broadcast_banner.jpg").filename == "rbc_broadcast_banner.jpg"
+
+    settings = load_settings(_affiliate_env(AFFILIATE_BANNER="none", REPORT_BUTTON="false"))
+    from bot.__main__ import build_runtime
+
+    bot = build_runtime(settings)
+    bot._connection.user = SimpleNamespace(
+        id=7,
+        display_avatar=SimpleNamespace(url="https://cdn.discordapp.com/embed/avatars/0.png"),
+    )
+    channel = PanelChannel(int(RBC_AFFILIATE_CHANNEL), "affiliate-links", bot.user)
+    asyncio.run(bot._install_affiliate_panel(channel))
+    panel = channel.sent[0]
+    assert "file" not in panel.kwargs
+    assert panel.embed.image is None or not panel.embed.image.url
+
+    branded = load_settings(
+        _affiliate_env(
+            AFFILIATE_BANNER="assets/rbc_affiliate_banner.jpg",
+            AFFILIATE_EMBED_COLOR="188BF6",
+            REPORT_BUTTON="false",
+        )
+    )
+    refreshed = build_runtime(branded)
+    refreshed._connection.user = bot.user
+    asyncio.run(refreshed._install_affiliate_panel(channel))
+    assert len(channel.sent) == 1
+    assert panel.edits
+    edit = panel.edits[-1]
+    assert edit["attachments"][0].filename == "rbc_affiliate_banner.jpg"
+    assert edit["embed"].image.url == "attachment://rbc_affiliate_banner.jpg"
+    assert edit["embed"].color.value == 0x188BF6
+
+    broadcast_settings = load_settings(
+        _broadcast_env(
+            BROADCAST_BANNER="none",
+            BROADCAST_LOG_PATH=str(tmp_path / "broadcast_log.jsonl"),
+            BROADCAST_PENDING_PATH=str(tmp_path / "broadcast_pending.json"),
+            BROADCAST_OPTINS_PATH=str(tmp_path / "broadcast_optins.json"),
+        )
+    )
+    broadcast = BroadcastBot(broadcast_settings)
+    broadcast._connection.user = SimpleNamespace(
+        id=9,
+        display_avatar=SimpleNamespace(url="https://cdn.discordapp.com/embed/avatars/1.png"),
+    )
+
+    class OptinChannel:
+        def __init__(self):
+            self.id = 666666666666666666
+            self.sent = []
+            self._history = []
+
+        async def send(self, **kwargs):
+            message = SimpleNamespace(
+                author=broadcast.user,
+                components=[
+                    SimpleNamespace(
+                        children=[
+                            SimpleNamespace(custom_id="bc:optin"),
+                            SimpleNamespace(custom_id="bc:optout"),
+                        ]
+                    )
+                ],
+                pinned=False,
+                kwargs=kwargs,
+                embed=kwargs.get("embed"),
+                edits=[],
+            )
+
+            async def pin(reason=None):
+                message.pinned = True
+
+            async def edit(**edit_kwargs):
+                message.edits.append(edit_kwargs)
+                message.embed = edit_kwargs.get("embed")
+                return message
+
+            message.pin = pin
+            message.edit = edit
+            self.sent.append(kwargs)
+            self._history.append(message)
+            return message
+
+        async def pins(self):
+            return [message for message in self._history if message.pinned]
+
+        def history(self, limit=200):
+            async def _gen():
+                for message in self._history[:limit]:
+                    yield message
+
+            return _gen()
+
+    optin = OptinChannel()
+    broadcast.get_channel = lambda channel_id: optin if int(channel_id) == optin.id else None
+    asyncio.run(broadcast.ensure_optin_panel())
+    first = optin._history[0]
+    assert "file" not in optin.sent[0]
+    assert first.pinned is True
+
+    updated = load_settings(
+        _broadcast_env(
+            BROADCAST_BANNER="assets/rbc_broadcast_banner.jpg",
+            BROADCAST_EMBED_COLOR="188BF6",
+            BROADCAST_LOG_PATH=str(tmp_path / "broadcast_log.jsonl"),
+            BROADCAST_PENDING_PATH=str(tmp_path / "broadcast_pending.json"),
+            BROADCAST_OPTINS_PATH=str(tmp_path / "broadcast_optins.json"),
+        )
+    )
+    again = BroadcastBot(updated)
+    again._connection.user = broadcast.user
+    again.get_channel = broadcast.get_channel
+    asyncio.run(again._install_optin_panel(optin))
+    assert first.edits
+    edit = first.edits[-1]
+    assert edit["attachments"][0].filename == "rbc_broadcast_banner.jpg"
+    assert edit["embed"].image.url == "attachment://rbc_broadcast_banner.jpg"
+    assert edit["embed"].color.value == 0x188BF6
+
+
+def test_custom_embed_colors_reach_affiliate_and_broadcast_embeds():
+    from bot.broadcast import compose_broadcast_embeds, compose_preview_embeds, optin_panel_embed
+    from bot.presentation import affiliate_embed, affiliate_reply_embed
+
+    blurple = load_settings(_affiliate_env(AFFILIATE_EMBED_COLOR="5865F2", AFFILIATE_BANNER="none"))
+    royal = load_settings(_affiliate_env(AFFILIATE_EMBED_COLOR="188BF6", AFFILIATE_BANNER="none"))
+    assert blurple.affiliate_embed_color == 0x5865F2
+    assert royal.affiliate_embed_color == 0x188BF6
+    panel = affiliate_embed(color=royal.affiliate_embed_color, include_report=False)
+    reply = affiliate_reply_embed("Ready", "Here is your link", color=royal.affiliate_embed_color)
+    assert panel.color.value == 0x188BF6
+    assert reply.color.value == 0x188BF6
+    washed = affiliate_embed(color=blurple.affiliate_embed_color)
+    assert washed.color.value == 0x5865F2
+
+    broadcast = load_settings(
+        _broadcast_env(BROADCAST_EMBED_COLOR="5865F2", BROADCAST_BANNER="none")
+    )
+    royal_bc = load_settings(
+        _broadcast_env(BROADCAST_EMBED_COLOR="#188BF6", BROADCAST_BANNER="none")
+    )
+    assert broadcast.broadcast_embed_color == 0x5865F2
+    assert royal_bc.broadcast_embed_color == 0x188BF6
+    optin = optin_panel_embed(color=royal_bc.broadcast_embed_color)
+    preview = compose_preview_embeds(test_mode=True, recipients=(), color=royal_bc.broadcast_embed_color)[0]
+    content = compose_broadcast_embeds(
+        text="hello",
+        jump_url="https://discord.com/channels/1/2/3",
+        color=royal_bc.broadcast_embed_color,
+    )[0]
+    assert optin.color.value == 0x188BF6
+    assert preview.color.value == 0x188BF6
+    assert content.color.value == 0x188BF6
+    assert optin_panel_embed(color=broadcast.broadcast_embed_color).color.value == 0x5865F2

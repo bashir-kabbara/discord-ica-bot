@@ -57,13 +57,13 @@ Each Discord user gets 5 lookups per 10 minutes. That includes emails that are n
 
 The channel id defaults to `1582419838486188032` in the ICA Creators server (`1577755767942029432`). Set `AFFILIATE_CHANNEL_ID` to point somewhere else. If that id cannot be fetched, the bot looks up a text channel named `get-personal-affiliate-link`, preferring `DISCORD_GUILD_ID` and then the ICA Creators server. A non-ICA deployment (`DISCORD_GUILD_ID` set to another server, or `AFFILIATE_SKIP_ALLOWLIST=true`) must set both `DISCORD_GUILD_ID` and `AFFILIATE_CHANNEL_ID`. It does not fall back to the ICA guild or channel, and it does not match the ICA channel name.
 
-Invite this application with scopes `bot` and `applications.commands`, and permission integer `93184`:
+Invite this application with scopes `bot` and `applications.commands`, and permission integer `2251799813778432`:
 
 ```
-https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot%20applications.commands&permissions=93184
+https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot%20applications.commands&permissions=2251799813778432
 ```
 
-That integer is View Channel, Send Messages, Embed Links, Read Message History, and Manage Messages. Manage Messages pins the panel and deletes plain messages. Without it, the panel is still posted and the hint still appears. Do not grant Administrator. No thread permissions are required.
+That integer is View Channel, Send Messages, Embed Links, Read Message History, Manage Messages, and Pin Messages. Discord now requires Pin Messages to pin the panel; Manage Messages alone is not enough. Manage Messages still deletes plain messages. Without pin permission, the panel is still posted and the hint still appears. Do not grant Administrator. No thread permissions are required.
 
 Privileged gateway intents: turn **Message Content Intent** on. Server Members Intent and Presence Intent stay off. The process requests only the Guilds, Guild Messages, and Message Content intents.
 
@@ -115,13 +115,13 @@ Who may post is `BROADCAST_POSTER_IDS`, comma-separated Discord user ids. The de
 
 Scheduled sends, sending to one group, and reminding people who did not react are not part of this bot.
 
-Invite this application with the `bot` and `applications.commands` scopes and permission integer `125952`:
+Invite this application with the `bot` and `applications.commands` scopes and permission integer `2251799813811200`:
 
 ```
-https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot%20applications.commands&permissions=125952
+https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&scope=bot%20applications.commands&permissions=2251799813811200
 ```
 
-That integer is View Channel, Send Messages, Manage Messages, Embed Links, Attach Files, and Read Message History. Attach Files is what re-uploads images, videos, and other files. Manage Messages is what pins the opt-in panel. Do not grant Administrator. The bot does not need Mention Everyone.
+That integer is View Channel, Send Messages, Manage Messages, Pin Messages, Embed Links, Attach Files, and Read Message History. Attach Files is what re-uploads images, videos, and other files. Pin Messages is what pins the opt-in panel. Manage Messages alone no longer grants pin rights. Do not grant Administrator. The bot does not need Mention Everyone.
 
 Privileged gateway intents: turn **Message Content Intent** and **Server Members Intent** on. Presence Intent stays off. The process requests Guilds, Guild Messages, Message Content, and Server Members. Server Members Intent has to be saved on the Bot page of this application or a live send refuses to go out. Test mode still previews without it.
 
@@ -424,8 +424,8 @@ ICA services keep the defaults above when the new variables are unset. A second 
 1. Separate Discord applications and tokens for the affiliate bot and, if used, the broadcast bot. Do not reuse ICA tokens.
 2. Separate Apps Script deployment for affiliate lookup. Point it only at the `Robby` tab. Do not fall back to the ICA tab.
 3. Separate Railway services and `/data` volumes. Do not share ICA `CURRENT_CREATORS_PATH`, broadcast logs, or opt-in files.
-4. Affiliate: `BOT_MODE=affiliate`, `AFFILIATE_SKIP_ALLOWLIST=true`, that community's `DISCORD_GUILD_ID`, `AFFILIATE_CHANNEL_ID`, and `AFFILIATE_LOOKUP_URL`. Set the branding variables and `AFFILIATE_BANNER=none` until custom art is uploaded.
-5. Broadcast: `BOT_MODE=broadcast`, that community's `BROADCAST_GUILD_ID` and `BROADCAST_CHANNEL_ID`, its own `BROADCAST_POSTER_IDS`, and `BROADCAST_EXCLUDED_ROLE_IDS=` if there are no managing roles to skip. Set the broadcast branding variables and `BROADCAST_BANNER=none` until custom art is uploaded.
+4. Affiliate: `BOT_MODE=affiliate`, `AFFILIATE_SKIP_ALLOWLIST=true`, that community's `DISCORD_GUILD_ID`, `AFFILIATE_CHANNEL_ID`, and `AFFILIATE_LOOKUP_URL`. Set the branding variables. RBC art ships as `assets/rbc_affiliate_banner.jpg`.
+5. Broadcast: `BOT_MODE=broadcast`, that community's `BROADCAST_GUILD_ID` and `BROADCAST_CHANNEL_ID`, its own `BROADCAST_POSTER_IDS`, and `BROADCAST_EXCLUDED_ROLE_IDS=` if there are no managing roles to skip. Set the broadcast branding variables. RBC art ships as `assets/rbc_broadcast_banner.jpg`. Grant **Pin Messages** as well as Manage Messages so `/broadcast-panel` can pin.
 6. Reports: set `CLICKUP_REPORTS=false` unless that community has its own ClickUp list, or set `CLICKUP_REPORT_LIST_ID` and `REPORT_TASK_PREFIX`. Point `REPORT_CHANNEL_ID` at that community's staff channel.
 
 A non-ICA guild or `AFFILIATE_SKIP_ALLOWLIST=true` never silently uses ICA guild, channel, or managing-role ids. Missing required ids fail at startup.

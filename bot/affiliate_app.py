@@ -34,6 +34,7 @@ from bot.presentation import (
     affiliate_embed,
     affiliate_reply_embed,
     avatar_url_from,
+    pin_panel_message,
 )
 from bot.report import ReportService, open_report_modal
 from bot.views import AffiliateEmailModal, AffiliateView
@@ -41,7 +42,8 @@ from bot.views import AffiliateEmailModal, AffiliateView
 logger = logging.getLogger(__name__)
 
 # View Channel, Send Messages, Manage Messages, Embed Links, Read Message History.
-AFFILIATE_BOT_PERMISSIONS = 93184
+# Includes Pin Messages. Discord split that flag from Manage Messages.
+AFFILIATE_BOT_PERMISSIONS = 2251799813778432
 AFFILIATE_OAUTH_SCOPES = ("bot", "applications.commands")
 
 _NO_MENTIONS = discord.AllowedMentions.none()
@@ -300,20 +302,21 @@ class AffiliateBot(discord.Client):
             color=self.settings.affiliate_embed_color,
             community_name=self.settings.affiliate_community_name,
             banner=banner_asset,
+            include_report=self.settings.report_button,
         )
         view = self._affiliate_view()
         if existing is not None:
             edit_args = dict(content=None, embed=embed, view=view)
             if banner_file is not None:
                 edit_args["attachments"] = [banner_file]
-            elif self.settings.affiliate_banner == "":
+            elif banner_asset is None:
                 edit_args["attachments"] = []
             try:
-                await existing.edit(**edit_args)
+                edited = await existing.edit(**edit_args)
             except discord.HTTPException:
                 logger.exception("could not update affiliate panel")
                 return
-            message = existing
+            message = edited if edited is not None else existing
         else:
             try:
                 send_args = dict(embed=embed, view=view)
@@ -323,14 +326,12 @@ class AffiliateBot(discord.Client):
             except discord.HTTPException:
                 logger.exception("could not post affiliate panel")
                 return
-        if getattr(message, "pinned", False):
-            return
-        try:
-            await message.pin(reason="Personal affiliate link")
-        except discord.Forbidden:
-            logger.warning("cannot pin the affiliate panel; grant Manage Messages")
-        except discord.HTTPException:
-            logger.warning("could not pin the affiliate panel")
+        await pin_panel_message(
+            message,
+            channel,
+            label="affiliate panel",
+            reason="Personal affiliate link",
+        )
 
     async def _find_affiliate_panel(self, channel):
         try:

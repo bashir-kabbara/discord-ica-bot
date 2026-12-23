@@ -1304,10 +1304,12 @@ def test_broadcast_runtime_is_isolated_and_requests_the_member_intent(tmp_path, 
         embed_links=True,
         attach_files=True,
         read_message_history=True,
+        pin_messages=True,
     )
-    assert permissions.value == BROADCAST_BOT_PERMISSIONS == 125952
+    assert permissions.value == BROADCAST_BOT_PERMISSIONS == 2251799813811200
     assert permissions.administrator is False
     assert permissions.manage_messages is True
+    assert permissions.pin_messages is True
     assert BROADCAST_OAUTH_SCOPES == ("bot", "applications.commands")
 
     async def hook():
