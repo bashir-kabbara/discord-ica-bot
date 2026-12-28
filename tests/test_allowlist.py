@@ -102,6 +102,21 @@ def test_alias_cycle_is_not_a_creator(tmp_path):
     assert loaded.resolve("real@example.com").name == "Real"
 
 
+def test_email_aliases_are_honored(tmp_path):
+    path = tmp_path / "creators.json"
+    path.write_text(
+        json.dumps(
+            {
+                "creators": [{"email": "a@example.com", "name": "A"}],
+                "email_aliases": {"old.a@example.com": "a@example.com"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = AllowlistStore(str(path)).load()
+    assert loaded.resolve("old.a@example.com").email == "a@example.com"
+
+
 def test_utf8_bom_is_readable(tmp_path):
     path = tmp_path / "creators.json"
     payload = json.dumps({"creators": [{"email": "a@example.com", "name": "A"}]})

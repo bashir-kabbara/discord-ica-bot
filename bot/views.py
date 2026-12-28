@@ -11,11 +11,15 @@ from bot.affiliate import REPLY_ERROR as AFFILIATE_REPLY_ERROR
 from bot.handler import REPLY_GENERIC_ERROR
 from bot.presentation import (
     AFFILIATE_BUTTON_ID,
+    SIDECHAT_BUTTON_ID,
+    SIDECHAT_REPORT_ID,
     affiliate_reply_embed,
     brand_for_client,
     embed_for_reply,
     make_embed,
+    sidechat_reply_embed,
 )
+from bot.sidechat import REPLY_RETRY as SIDECHAT_REPLY_ERROR
 from bot.report import REPORT_BUTTON_LABEL, open_report_modal
 
 logger = logging.getLogger(__name__)
@@ -271,3 +275,92 @@ class AffiliateView(discord.ui.View):
     )
     async def report(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
         await open_report_modal(interaction, "aff")
+
+
+class SidechatModal(discord.ui.Modal):
+    def __init__(self):
+        super().__init__(title="Your SideChat details")
+        self.email = discord.ui.TextInput(
+            label="Email you use with SideShift",
+            placeholder="you@example.com",
+            required=True,
+            max_length=200,
+            custom_id="sidechat:email",
+        )
+        self.handle = discord.ui.TextInput(
+            label="Instagram handle (e.g. @yourhandle)",
+            placeholder="@yourhandle",
+            required=True,
+            max_length=200,
+            custom_id="sidechat:handle",
+        )
+        self.add_item(self.email)
+        self.add_item(self.handle)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        await interaction.client.answer_sidechat(
+            interaction,
+            str(self.email.value or ""),
+            str(self.handle.value or ""),
+        )
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
+        logger.error("sidechat modal failed")
+        embed = interaction.client.branded(
+            sidechat_reply_embed("Let's try that again", SIDECHAT_REPLY_ERROR, tone="error")
+        )
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(embed=embed, ephemeral=True)
+            else:
+                await interaction.response.send_message(embed=embed, ephemeral=True)
+        except discord.HTTPException:
+            logger.warning("could not send sidechat modal error reply")
+
+
+async def open_sidechat_modal(interaction: discord.Interaction) -> None:
+    client = interaction.client
+    if not await client.interaction_in_sidechat(interaction):
+        await client.send_sidechat_wrong_channel(interaction)
+        return
+    await interaction.response.send_modal(SidechatModal())
+
+
+class SidechatLinkView(discord.ui.View):
+    """Ephemeral success controls. The URL button is a Discord link button."""
+
+    def __init__(self, url: str):
+        super().__init__(timeout=300)
+        self.add_item(
+            discord.ui.Button(
+                label="Open SideChat link",
+                style=discord.ButtonStyle.link,
+                url=url,
+                emoji="💬",
+            )
+        )
+
+
+class SidechatView(discord.ui.View):
+    """Persistent panel buttons. custom_ids stay stable across restarts."""
+
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @discord.ui.button(
+        label="Get my SideChat link",
+        style=discord.ButtonStyle.success,
+        custom_id=SIDECHAT_BUTTON_ID,
+        emoji="💬",
+    )
+    async def get_link(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await open_sidechat_modal(interaction)
+
+    @discord.ui.button(
+        label=REPORT_BUTTON_LABEL,
+        style=discord.ButtonStyle.secondary,
+        custom_id=SIDECHAT_REPORT_ID,
+        emoji="🛠️",
+    )
+    async def report(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await open_report_modal(interaction, "sidechat")

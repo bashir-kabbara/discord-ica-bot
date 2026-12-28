@@ -17,5 +17,5 @@ USER appuser
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
-# BOT_MODE picks the bot: profitbuddy (default), affiliate, or base.
+# BOT_MODE picks the bot: profitbuddy (default), affiliate, sidechat, or base.
 CMD ["python", "-m", "bot"]

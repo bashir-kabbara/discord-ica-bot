@@ -84,6 +84,12 @@ def _parse(raw) -> Allowlist | None:
         aliases_raw = {}
     if not isinstance(aliases_raw, dict):
         return None
+    # Some exports name the same map email_aliases. Merge both when present.
+    email_aliases_raw = raw.get("email_aliases", {})
+    if email_aliases_raw is None:
+        email_aliases_raw = {}
+    if not isinstance(email_aliases_raw, dict):
+        return None
 
     creators: dict[str, Creator] = {}
     recognized = 0
@@ -103,12 +109,13 @@ def _parse(raw) -> Allowlist | None:
         return None
 
     aliases: dict[str, str] = {}
-    for key, value in aliases_raw.items():
-        source = normalize_email(str(key))
-        target = normalize_email(str(value))
-        if "@" not in source or "@" not in target:
-            continue
-        aliases[source] = target
+    for mapping in (aliases_raw, email_aliases_raw):
+        for key, value in mapping.items():
+            source = normalize_email(str(key))
+            target = normalize_email(str(value))
+            if "@" not in source or "@" not in target:
+                continue
+            aliases[source] = target
 
     updated = raw.get("updated")
     if updated is not None and not isinstance(updated, str):

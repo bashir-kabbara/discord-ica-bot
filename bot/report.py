@@ -1,6 +1,6 @@
 """The "Report a problem" button: a creator tells the tech team a bot isn't working.
 
-Shared by the ProfitBuddy, Affiliate and Base bots. A report becomes a task in the
+Shared by the ProfitBuddy, Affiliate, SideChat and Base bots. A report becomes a task in the
 ClickUp "Inner Circle Academy Tech Request" list (when a token is set) and a
 post in a staff Discord channel (when one is set). Creators never see the
 ClickUp link or any API error.

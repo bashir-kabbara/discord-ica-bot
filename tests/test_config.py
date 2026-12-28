@@ -6,7 +6,9 @@ from bot.__main__ import _RedactFilter
 from bot.config import (
     BOT_MODE_AFFILIATE,
     BOT_MODE_PROFITBUDDY,
+    BOT_MODE_SIDECHAT,
     DEFAULT_AFFILIATE_CHANNEL_ID,
+    DEFAULT_SIDESHIFT_API_BASE_URL,
     DEFAULT_ANTHROPIC_MODEL,
     ConfigError,
     load_dotenv,
@@ -182,6 +184,58 @@ def test_affiliate_mode_does_not_need_profitbuddy_or_anthropic_keys():
     with pytest.raises(ConfigError) as bad_mode:
         load_settings(_env(BOT_MODE="both"))
     assert "BOT_MODE" in str(bad_mode.value)
+
+
+def _sidechat_env(**overrides):
+    base = {
+        "BOT_MODE": "sidechat",
+        "DISCORD_BOT_TOKEN": "test-discord-token",
+        "CURRENT_CREATORS_PATH": "/data/current_creators.json",
+        "SIDECHAT_CHANNEL_ID": "222333444555666777",
+        "SIDESHIFT_API_KEY": "sspk_live_test_key_not_real",
+    }
+    base.update(overrides)
+    return base
+
+
+def test_sidechat_mode_does_not_need_profitbuddy_or_affiliate_keys():
+    settings = load_settings(
+        _sidechat_env(
+            BOT_MODE="Sidechat",
+            PROFITBUDDY_API_KEY="/tmp/not-the-key",
+            AFFILIATE_LOOKUP_URL="https://script.example/exec?key=super-secret-key",
+            ANTHROPIC_API_KEY="test-anthropic-key",
+            DISCORD_CHANNEL_ID="general",
+        )
+    )
+    assert settings.bot_mode == BOT_MODE_SIDECHAT
+    assert settings.profitbuddy_api_key == ""
+    assert settings.affiliate_lookup_url is None
+    assert settings.sidechat_channel_id == "222333444555666777"
+    assert settings.sideshift_api_key == "sspk_live_test_key_not_real"
+    assert settings.sideshift_api_base_url == DEFAULT_SIDESHIFT_API_BASE_URL
+    assert settings.sidechat_skip_allowlist is False
+    assert "sspk_live_test_key_not_real" in settings.secrets
+    assert "super-secret-key" not in settings.secrets
+
+    skipped = load_settings(_sidechat_env(SIDECHAT_SKIP_ALLOWLIST="true", CURRENT_CREATORS_PATH=""))
+    assert skipped.sidechat_skip_allowlist is True
+
+    with pytest.raises(ConfigError) as missing_key:
+        load_settings(_sidechat_env(SIDESHIFT_API_KEY=""))
+    assert "SIDESHIFT_API_KEY" in str(missing_key.value)
+    with pytest.raises(ConfigError) as path_key:
+        load_settings(_sidechat_env(SIDESHIFT_API_KEY="/tmp/not-the-key"))
+    assert "file path" in str(path_key.value)
+    assert "/tmp/not-the-key" not in str(path_key.value)
+    with pytest.raises(ConfigError) as missing_channel:
+        env = _sidechat_env()
+        del env["SIDECHAT_CHANNEL_ID"]
+        load_settings(env)
+    assert "SIDECHAT_CHANNEL_ID" in str(missing_channel.value)
+    with pytest.raises(ConfigError) as bad_channel:
+        load_settings(_sidechat_env(SIDECHAT_CHANNEL_ID="sidechat"))
+    assert "SIDECHAT_CHANNEL_ID" in str(bad_channel.value)
 
 
 def test_dotenv_does_not_override_real_environment(tmp_path):

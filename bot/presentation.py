@@ -238,3 +238,93 @@ def affiliate_embed(*, avatar_url: str | None = None, with_banner: bool = True) 
 
 def brand_for_client(client, embed: discord.Embed) -> discord.Embed:
     return apply_avatar(embed, avatar_url_from(client))
+
+
+# ICA SideChat Link Helper. Separate Discord app from the other ICA bots.
+SIDECHAT_BOT_NAME = "ICA SideChat Link Helper"
+SIDECHAT_AUTHOR = "Inner Circle Academy"
+SIDECHAT_FOOTER = "ICA SideChat Link Helper \u2022 Inner Circle Academy"
+SIDECHAT_BUTTON_ID = "sidechat:get"
+SIDECHAT_REPORT_ID = "sidechat:report"
+
+SIDECHAT_GOLD = 0xF2B632
+SIDECHAT_AMBER = 0xE8872B
+SIDECHAT_RED = 0xD64545
+SIDECHAT_COLORS = {
+    "info": SIDECHAT_GOLD,
+    "success": SIDECHAT_GOLD,
+    "warning": SIDECHAT_AMBER,
+    "error": SIDECHAT_RED,
+}
+
+SIDECHAT_BANNER_FILENAME = "sidechat_banner.jpg"
+SIDECHAT_BANNER_PATH = Path(__file__).resolve().parent.parent / "assets" / SIDECHAT_BANNER_FILENAME
+
+SIDECHAT_TITLE = "\U0001f4ac Get your SideChat connection link"
+SIDECHAT_DESCRIPTION = (
+    "Your SideChat connection link is **private**, so I send it only to you.\n\n"
+    "1\ufe0f\u20e3  Tap **Get my SideChat link** below\n"
+    "2\ufe0f\u20e3  Enter your SideShift email and Instagram handle\n"
+    "3\ufe0f\u20e3  Open your private 30-day link while logged into that Instagram account "
+    "to connect SideChat comment-to-DM auto-replies.\n\n"
+    "Prefer typing? Use `/sidechat-link`.\n\n"
+    "Something not working? Tap \U0001f6e0\ufe0f **Report a problem**."
+)
+SIDECHAT_PRIVACY_NAME = "\U0001f512  Private by design"
+SIDECHAT_PRIVACY_TEXT = (
+    "Links are never posted in this channel, and they are only available "
+    "to current Inner Circle Academy creators."
+)
+SIDECHAT_POINTER = (
+    "Tap **Get my SideChat link**, or use `/sidechat-link`. "
+    "I'll send the link so only you can see it."
+)
+SIDECHAT_POINTER_DELETE_AFTER = 30
+SIDECHAT_WRONG_CHANNEL = "This only works in the SideChat link channel."
+
+
+def sidechat_banner_file():
+    """The panel banner as an upload, or None when the file is not shipped."""
+    try:
+        if not SIDECHAT_BANNER_PATH.is_file():
+            return None
+        return discord.File(str(SIDECHAT_BANNER_PATH), filename=SIDECHAT_BANNER_FILENAME)
+    except OSError:
+        return None
+
+
+def sidechat_reply_embed(
+    title: str,
+    description: str,
+    *,
+    tone: str = "info",
+    avatar_url: str | None = None,
+) -> discord.Embed:
+    """Gold ICA styling for the private SideChat replies. Same look as the panel."""
+    embed = discord.Embed(
+        title=(title or "Your SideChat link")[:256],
+        description=(description or "")[:4096],
+        color=SIDECHAT_COLORS.get(tone, SIDECHAT_GOLD),
+    )
+    embed.set_footer(text=SIDECHAT_FOOTER)
+    embed.set_author(name=SIDECHAT_AUTHOR, icon_url=avatar_url) if avatar_url else embed.set_author(name=SIDECHAT_AUTHOR)
+    if avatar_url:
+        embed.set_thumbnail(url=avatar_url)
+    return embed
+
+
+def sidechat_embed(*, avatar_url: str | None = None, with_banner: bool = True) -> discord.Embed:
+    embed = discord.Embed(
+        title=SIDECHAT_TITLE,
+        description=SIDECHAT_DESCRIPTION,
+        color=SIDECHAT_GOLD,
+    )
+    embed.add_field(name=SIDECHAT_PRIVACY_NAME, value=SIDECHAT_PRIVACY_TEXT, inline=False)
+    embed.set_footer(text=SIDECHAT_FOOTER)
+    if avatar_url:
+        embed.set_author(name=SIDECHAT_AUTHOR, icon_url=avatar_url)
+    else:
+        embed.set_author(name=SIDECHAT_AUTHOR)
+    if with_banner:
+        embed.set_image(url=f"attachment://{SIDECHAT_BANNER_FILENAME}")
+    return embed

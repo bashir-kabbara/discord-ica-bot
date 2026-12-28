@@ -12,8 +12,10 @@ DEFAULT_RATE_LIMIT_WINDOW_SECONDS = 600
 DEFAULT_ANTHROPIC_MODEL = "claude-haiku-4-5"
 # ICA Creators #get-personal-affiliate-link. Used only when BOT_MODE=affiliate.
 DEFAULT_AFFILIATE_CHANNEL_ID = "1582419838486188032"
+DEFAULT_SIDESHIFT_API_BASE_URL = "https://app.sideshift.app/api/oauth/v1"
 BOT_MODE_PROFITBUDDY = "profitbuddy"
 BOT_MODE_AFFILIATE = "affiliate"
+BOT_MODE_SIDECHAT = "sidechat"
 
 
 class ConfigError(Exception):
@@ -40,6 +42,11 @@ class Settings:
     clickup_api_token: str | None = None
     clickup_report_list_id: str | None = None
     report_channel_id: str | None = None
+    sidechat_channel_id: str = ""
+    sideshift_api_key: str = ""
+    sideshift_api_base_url: str = DEFAULT_SIDESHIFT_API_BASE_URL
+    sidechat_skip_allowlist: bool = False
+    current_creators_json: str | None = None
 
     @property
     def secrets(self) -> tuple[str, ...]:
@@ -49,6 +56,7 @@ class Settings:
             self.anthropic_api_key or "",
             self.affiliate_lookup_url or "",
             self.clickup_api_token or "",
+            self.sideshift_api_key or "",
         ]
         return tuple(v for v in values if v)
 
@@ -141,15 +149,29 @@ def _api_key(env: dict[str, str]) -> str:
 
 def _bot_mode(env: dict[str, str]) -> str:
     value = (env.get("BOT_MODE") or BOT_MODE_PROFITBUDDY).strip().lower()
-    if value not in {BOT_MODE_PROFITBUDDY, BOT_MODE_AFFILIATE}:
-        raise ConfigError("BOT_MODE must be profitbuddy, affiliate or base")
+    if value not in {BOT_MODE_PROFITBUDDY, BOT_MODE_AFFILIATE, BOT_MODE_SIDECHAT}:
+        raise ConfigError("BOT_MODE must be profitbuddy, affiliate, sidechat or base")
     return value
+
+
+def _truthy(env: dict[str, str], name: str, default: bool = False) -> bool:
+    raw = (env.get(name) or "").strip().lower()
+    if not raw:
+        return default
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    raise ConfigError(f"{name} must be true or false")
 
 
 def load_settings(environ: dict[str, str] | None = None) -> Settings:
     env = os.environ if environ is None else environ
-    if _bot_mode(env) == BOT_MODE_AFFILIATE:
+    mode = _bot_mode(env)
+    if mode == BOT_MODE_AFFILIATE:
         return _load_affiliate_settings(env)
+    if mode == BOT_MODE_SIDECHAT:
+        return _load_sidechat_settings(env)
     return _load_profitbuddy_settings(env)
 
 
@@ -200,4 +222,52 @@ def _load_affiliate_settings(env: dict[str, str]) -> Settings:
             _optional_snowflake(env, "REPORT_CHANNEL_ID")
             or _optional_snowflake(env, "DISCORD_LOG_CHANNEL_ID")
         ),
+    )
+
+
+def _sideshift_api_key(env: dict[str, str]) -> str:
+    value = _required(env, "SIDESHIFT_API_KEY")
+    if value.startswith("/") or value.startswith("."):
+        raise ConfigError("SIDESHIFT_API_KEY must be the key itself, not a file path")
+    return value
+
+
+def _sideshift_base_url(env: dict[str, str]) -> str:
+    value = (env.get("SIDESHIFT_API_BASE_URL") or "").strip() or DEFAULT_SIDESHIFT_API_BASE_URL
+    if not value.startswith("https://"):
+        raise ConfigError("SIDESHIFT_API_BASE_URL must start with https://")
+    return value.rstrip("/")
+
+
+def _sidechat_channel_id(env: dict[str, str]) -> str:
+    value = _required(env, "SIDECHAT_CHANNEL_ID")
+    if not value.isdigit():
+        raise ConfigError("SIDECHAT_CHANNEL_ID must be a numeric Discord channel id")
+    return value
+
+
+def _load_sidechat_settings(env: dict[str, str]) -> Settings:
+    """Fourth Railway service. Does not read ProfitBuddy, affiliate, or Anthropic settings."""
+    skip_allowlist = _truthy(env, "SIDECHAT_SKIP_ALLOWLIST", default=False)
+    creators_path = (env.get("CURRENT_CREATORS_PATH") or "").strip()
+    if not skip_allowlist and not creators_path:
+        raise ConfigError("Missing required environment variable CURRENT_CREATORS_PATH")
+    return Settings(
+        discord_bot_token=_required(env, "DISCORD_BOT_TOKEN"),
+        channel_id="",
+        profitbuddy_api_key="",
+        current_creators_path=creators_path,
+        guild_id=_optional_snowflake(env, "DISCORD_GUILD_ID"),
+        bot_mode=BOT_MODE_SIDECHAT,
+        clickup_api_token=_optional(env, "CLICKUP_API_TOKEN"),
+        clickup_report_list_id=_optional_snowflake(env, "CLICKUP_REPORT_LIST_ID"),
+        report_channel_id=(
+            _optional_snowflake(env, "REPORT_CHANNEL_ID")
+            or _optional_snowflake(env, "DISCORD_LOG_CHANNEL_ID")
+        ),
+        sidechat_channel_id=_sidechat_channel_id(env),
+        sideshift_api_key=_sideshift_api_key(env),
+        sideshift_api_base_url=_sideshift_base_url(env),
+        sidechat_skip_allowlist=skip_allowlist,
+        current_creators_json=_optional(env, "CURRENT_CREATORS_JSON"),
     )
