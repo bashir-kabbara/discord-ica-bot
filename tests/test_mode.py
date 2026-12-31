@@ -137,6 +137,43 @@ def test_affiliate_panel_has_a_report_button():
     assert view.is_persistent()
 
 
+def test_sidechat_runtime_does_not_construct_profitbuddy_or_affiliate(monkeypatch):
+    def boom(*args, **kwargs):
+        raise AssertionError("another bot was constructed")
+
+    monkeypatch.setattr("bot.__main__.ProfitBuddyClient", boom)
+    monkeypatch.setattr("bot.__main__.Assistant", boom)
+    monkeypatch.setattr("bot.__main__.ProfitBuddyBot", boom)
+    monkeypatch.setattr("bot.__main__.AffiliateBot", boom)
+    settings = load_settings(
+        {
+            "BOT_MODE": "sidechat",
+            "DISCORD_BOT_TOKEN": "test-discord-token",
+            "CURRENT_CREATORS_PATH": str(EXAMPLE),
+            "SIDECHAT_CHANNEL_ID": "222333444555666777",
+            "SIDESHIFT_API_KEY": "sspk_live_test_key_not_real",
+            "PROFITBUDDY_API_KEY": "test-api-key",
+            "AFFILIATE_LOOKUP_URL": "https://script.example/exec?key=super-secret-key",
+        }
+    )
+    from bot.__main__ import build_runtime
+    from bot.sidechat_app import SidechatBot
+
+    bot = build_runtime(settings)
+    assert isinstance(bot, SidechatBot)
+    assert [command.name for command in bot.tree.get_commands()] == ["sidechat-link", "report"]
+    assert bot.intents.message_content is True
+    assert bot.intents.members is False
+
+
+def test_sidechat_panel_has_get_and_report_buttons():
+    from bot.views import SidechatView
+
+    view = SidechatView()
+    assert [c.custom_id for c in view.children] == ["sidechat:get", "sidechat:report"]
+    assert view.is_persistent()
+
+
 def test_base_mode_is_accepted_and_uses_its_own_settings(monkeypatch):
     import bot.__main__ as entry
 
