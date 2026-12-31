@@ -5,6 +5,17 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from bot.branding import (
+    SIDECHAT_AUTHOR,
+    SIDECHAT_BOT_NAME,
+    SIDECHAT_COMMUNITY_NAME,
+    SIDECHAT_FOOTER,
+    SIDECHAT_GOLD,
+    banner_setting,
+    is_ica_guild,
+    parse_embed_color,
+)
+
 DEFAULT_USER_AGENT = "ica-discord-profitbuddy-bot/1.0"
 DEFAULT_AUDIT_PATH = "audit.jsonl"
 DEFAULT_RATE_LIMIT_MAX = 3
@@ -47,6 +58,16 @@ class Settings:
     sideshift_api_base_url: str = DEFAULT_SIDESHIFT_API_BASE_URL
     sidechat_skip_allowlist: bool = False
     current_creators_json: str | None = None
+    clickup_reports_enabled: bool = True
+    report_task_prefix: str = "[Discord report]"
+    report_button: bool = True
+    sidechat_bot_name: str = SIDECHAT_BOT_NAME
+    sidechat_author: str = SIDECHAT_AUTHOR
+    sidechat_footer: str = SIDECHAT_FOOTER
+    sidechat_community_name: str = SIDECHAT_COMMUNITY_NAME
+    sidechat_embed_color: int = SIDECHAT_GOLD
+    sidechat_banner: str | None = None
+    sidechat_contact_channel_id: str | None = None
 
     @property
     def secrets(self) -> tuple[str, ...]:
@@ -165,6 +186,29 @@ def _truthy(env: dict[str, str], name: str, default: bool = False) -> bool:
     raise ConfigError(f"{name} must be true or false")
 
 
+def _optional_text(env: dict[str, str], name: str, default: str) -> str:
+    if name not in env:
+        return default
+    value = (env.get(name) or "").strip()
+    return value or default
+
+
+def _banner_env(env: dict[str, str], name: str) -> str | None:
+    if name not in env:
+        return None
+    return banner_setting(env.get(name))
+
+
+def _color_env(env: dict[str, str], name: str, default: int) -> int:
+    raw = (env.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        return parse_embed_color(raw, name=name)
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
 def load_settings(environ: dict[str, str] | None = None) -> Settings:
     env = os.environ if environ is None else environ
     mode = _bot_mode(env)
@@ -249,25 +293,56 @@ def _sidechat_channel_id(env: dict[str, str]) -> str:
 def _load_sidechat_settings(env: dict[str, str]) -> Settings:
     """Fourth Railway service. Does not read ProfitBuddy, affiliate, or Anthropic settings."""
     skip_allowlist = _truthy(env, "SIDECHAT_SKIP_ALLOWLIST", default=False)
+    guild_id = _optional_snowflake(env, "DISCORD_GUILD_ID")
+    non_ica = skip_allowlist or (guild_id is not None and not is_ica_guild(guild_id))
+    if non_ica and not guild_id:
+        raise ConfigError("DISCORD_GUILD_ID is required for a non-ICA sidechat deployment")
     creators_path = (env.get("CURRENT_CREATORS_PATH") or "").strip()
     if not skip_allowlist and not creators_path:
         raise ConfigError("Missing required environment variable CURRENT_CREATORS_PATH")
+    report_button = _truthy(env, "REPORT_BUTTON", default=True)
+    clickup_reports = _truthy(env, "CLICKUP_REPORTS", default=not non_ica)
+    contact_channel_id = _optional_snowflake(env, "SIDECHAT_CONTACT_CHANNEL_ID")
+    if non_ica and not report_button and not contact_channel_id:
+        raise ConfigError(
+            "SIDECHAT_CONTACT_CHANNEL_ID is required when Report a problem is hidden"
+        )
+    list_id = _optional_snowflake(env, "CLICKUP_REPORT_LIST_ID")
+    if non_ica and clickup_reports and not list_id:
+        raise ConfigError(
+            "CLICKUP_REPORT_LIST_ID is required for a non-ICA sidechat deployment with ClickUp reports"
+        )
+    banner = _banner_env(env, "SIDECHAT_BANNER")
+    if non_ica and banner is None:
+        raise ConfigError("SIDECHAT_BANNER is required for a non-ICA sidechat deployment")
     return Settings(
         discord_bot_token=_required(env, "DISCORD_BOT_TOKEN"),
         channel_id="",
         profitbuddy_api_key="",
         current_creators_path=creators_path,
-        guild_id=_optional_snowflake(env, "DISCORD_GUILD_ID"),
+        guild_id=guild_id,
         bot_mode=BOT_MODE_SIDECHAT,
-        clickup_api_token=_optional(env, "CLICKUP_API_TOKEN"),
-        clickup_report_list_id=_optional_snowflake(env, "CLICKUP_REPORT_LIST_ID"),
+        clickup_api_token=_optional(env, "CLICKUP_API_TOKEN") if clickup_reports else None,
+        clickup_report_list_id=list_id,
         report_channel_id=(
             _optional_snowflake(env, "REPORT_CHANNEL_ID")
             or _optional_snowflake(env, "DISCORD_LOG_CHANNEL_ID")
         ),
+        clickup_reports_enabled=clickup_reports,
+        report_task_prefix=_optional_text(env, "REPORT_TASK_PREFIX", "[Discord report]"),
+        report_button=report_button,
         sidechat_channel_id=_sidechat_channel_id(env),
         sideshift_api_key=_sideshift_api_key(env),
         sideshift_api_base_url=_sideshift_base_url(env),
         sidechat_skip_allowlist=skip_allowlist,
-        current_creators_json=_optional(env, "CURRENT_CREATORS_JSON"),
+        current_creators_json=_optional(env, "CURRENT_CREATORS_JSON") if not skip_allowlist else None,
+        sidechat_bot_name=_optional_text(env, "SIDECHAT_BOT_NAME", SIDECHAT_BOT_NAME),
+        sidechat_author=_optional_text(env, "SIDECHAT_AUTHOR", SIDECHAT_AUTHOR),
+        sidechat_footer=_optional_text(env, "SIDECHAT_FOOTER", SIDECHAT_FOOTER),
+        sidechat_community_name=_optional_text(
+            env, "SIDECHAT_COMMUNITY_NAME", SIDECHAT_COMMUNITY_NAME
+        ),
+        sidechat_embed_color=_color_env(env, "SIDECHAT_EMBED_COLOR", SIDECHAT_GOLD),
+        sidechat_banner=banner,
+        sidechat_contact_channel_id=contact_channel_id,
     )

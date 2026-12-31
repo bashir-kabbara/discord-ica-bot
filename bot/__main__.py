@@ -15,6 +15,7 @@ import sys
 from bot.affiliate import build_affiliate_service
 from bot.affiliate_app import AffiliateBot
 from bot.allowlist import AllowlistStore
+from bot.branding import is_ica_guild
 from bot.assistant import Assistant
 from bot.audit import JsonlAuditLog
 from bot.config import (
@@ -86,6 +87,11 @@ def build_runtime(settings: Settings):
         reports = build_report_service(
             token=settings.clickup_api_token,
             list_id=settings.clickup_report_list_id,
+            enabled=settings.clickup_reports_enabled,
+            task_prefix=settings.report_task_prefix,
+            default_list=(
+                not settings.sidechat_skip_allowlist and is_ica_guild(settings.guild_id)
+            ),
         )
         return SidechatBot(settings, sidechat, reports=reports)
     client = ProfitBuddyClient(

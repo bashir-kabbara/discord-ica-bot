@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from bot.allowlist import AllowlistStore, normalize_email
+from bot.branding import contact_manager_hint
 from bot.parse import extract_emails
 from bot.ratelimit import RateLimiter
 
@@ -51,6 +52,16 @@ REPLY_HANDLE_MISSING = (
     "@{handle} isn't listed as an active Instagram handle on your SideShift contract yet. "
     "If you recently switched or renamed your handle, tap 🛠️ **Report a problem** "
     "so the team can add it to your contract first."
+)
+REPLY_ENDED = (
+    "That email doesn't have a live SideShift contract right now. "
+    "If you think this is a mistake, tap 🛠️ **Report a problem**."
+)
+
+_ENDED_ROSTER = frozenset({"ended", "cancelled", "canceled", "declined", "expired"})
+_OPEN_CONTRACTS = frozenset({"active", "pending"})
+_ENDED_CONTRACTS = frozenset(
+    {"ended", "cancelled", "canceled", "declined", "expired", "terminated", "inactive"}
 )
 REPLY_SUCCESS_NOTE = (
     "Open this link while you're logged into that Instagram account "
@@ -175,12 +186,12 @@ def _plain(kind: str, title: str, reply: str, tone: str) -> SidechatOutcome:
     return SidechatOutcome(kind=kind, title=title, reply=reply, tone=tone)
 
 
-def _handle_missing(handle: str) -> SidechatOutcome:
+def _handle_missing(handle: str, template: str = REPLY_HANDLE_MISSING) -> SidechatOutcome:
     shown = handle.lstrip("@")
     return _plain(
         "handle_missing",
         "Handle not on your contract",
-        REPLY_HANDLE_MISSING.format(handle=shown),
+        template.format(handle=shown),
         "warning",
     )
 
@@ -289,6 +300,48 @@ def _creator_id(row: dict) -> str | None:
         if isinstance(value, int):
             return str(value)
     return None
+
+
+def _status_text(value) -> str:
+    return str(value or "").strip().lower()
+
+
+def _campaign_statuses(row: dict) -> list[str]:
+    campaigns = row.get("campaigns")
+    if not isinstance(campaigns, list):
+        return []
+    found: list[str] = []
+    for campaign in campaigns:
+        if not isinstance(campaign, dict):
+            continue
+        status = _status_text(campaign.get("contractStatus") or campaign.get("status"))
+        if status:
+            found.append(status)
+    return found
+
+
+def live_contract_state(row: dict) -> str:
+    """Classify a roster row. Returns live, ended, or unknown.
+
+    SideShift sets rosterStatus to active when any contract is active, invited
+    when the only open contracts are pending, and ended when every contract has
+    ended (cancelled, expired, declined). Search can still return an ended
+    creator when no open contract matches, so rosterStatus and contractStatus
+    both have to be read before a link is minted.
+    """
+    roster = _status_text(row.get("rosterStatus") or row.get("status"))
+    statuses = _campaign_statuses(row)
+    if roster in _ENDED_ROSTER or roster == "invited":
+        return "ended"
+    if statuses and "active" not in statuses:
+        return "ended"
+    if roster == "active" and (not statuses or "active" in statuses):
+        return "live"
+    if roster == "" and "active" in statuses:
+        return "live"
+    if roster or statuses:
+        return "ended"
+    return "unknown"
 
 
 def _emails_in(row: dict) -> list[str]:
@@ -450,11 +503,29 @@ class SidechatService:
         rate_limiter: RateLimiter,
         *,
         skip_allowlist: bool = False,
+        require_live_contract: bool | None = None,
+        reply_not_found: str = REPLY_NOT_FOUND,
+        reply_config: str = REPLY_CONFIG,
+        reply_handle_missing: str = REPLY_HANDLE_MISSING,
+        reply_ended: str = REPLY_ENDED,
     ):
         self._allowlist = allowlist
         self._client = client
         self._rates = rate_limiter
         self._skip_allowlist = skip_allowlist
+        self._require_live_contract = (
+            skip_allowlist if require_live_contract is None else require_live_contract
+        )
+        self._reply_not_found = reply_not_found
+        self._reply_config = reply_config
+        self._reply_handle_missing = reply_handle_missing
+        self._reply_ended = reply_ended
+
+    def _not_found(self) -> SidechatOutcome:
+        return _plain("not_found", "Check that email", self._reply_not_found, "warning")
+
+    def _ended(self) -> SidechatOutcome:
+        return _plain("ended", "No live contract", self._reply_ended, "warning")
 
     def lookup(self, *, discord_user_id: str, email: str, handle: str) -> SidechatOutcome:
         try:
@@ -493,7 +564,7 @@ class SidechatService:
                 return _plain("setup", "Setup is incomplete", REPLY_SETUP, "error")
             creator = allowlist.resolve(submitted)
             if creator is None:
-                return _plain("not_found", "Check that email", REPLY_NOT_FOUND, "warning")
+                return self._not_found()
             canonical = creator.email
 
         resolved = self._resolve_creator_id(submitted=submitted, canonical=canonical)
@@ -526,13 +597,41 @@ class SidechatService:
             return _Resolved(kind=last_error.kind, outcome=last_error)
         return _Resolved(
             kind="not_found",
-            outcome=_plain("not_found", "Check that email", REPLY_NOT_FOUND, "warning"),
+            outcome=self._not_found(),
         )
+
+    def _eligible_id(
+        self, row: dict, fallback_id: str | None = None
+    ) -> tuple[str | None, str, SidechatOutcome | None]:
+        creator_id = _creator_id(row) or fallback_id
+        if not creator_id:
+            return None, "unknown", None
+        if not self._require_live_contract:
+            return creator_id, "live", None
+        state = live_contract_state(row)
+        if state == "unknown":
+            detail = self._client.get_creator(creator_id)
+            mapped = self._map_http(detail, lookup="detail")
+            if mapped is not None:
+                if mapped.kind == "not_found":
+                    return None, "unknown", None
+                return None, "error", mapped
+            data = _unwrap(detail.body)
+            if isinstance(data, dict):
+                state = live_contract_state(data)
+                creator_id = _creator_id(data) or creator_id
+        if state == "live":
+            return creator_id, "live", None
+        if state == "ended":
+            return None, "ended", None
+        # Fail closed: a skip-allowlist lookup never mints without a live contract.
+        return None, "ended", None
 
     def _search_email(self, email: str, wanted: set[str]) -> tuple[str | None, SidechatOutcome | None]:
         cursor = None
         saw_email_field = False
         pending_ids: list[str] = []
+        saw_ended = False
         for _page in range(5):
             result = self._client.search_creators(email, cursor=cursor)
             mapped = self._map_http(result, lookup="search")
@@ -543,9 +642,13 @@ class SidechatService:
                 if _row_has_email_field(row):
                     saw_email_field = True
                     if wanted.intersection(_emails_in(row)):
-                        creator_id = _creator_id(row)
-                        if creator_id:
+                        creator_id, state, error = self._eligible_id(row)
+                        if error is not None:
+                            return None, error
+                        if state == "live" and creator_id:
                             return creator_id, None
+                        if state == "ended":
+                            saw_ended = True
                 else:
                     creator_id = _creator_id(row)
                     if creator_id:
@@ -566,9 +669,16 @@ class SidechatService:
                     return None, mapped
                 data = _unwrap(detail.body)
                 if isinstance(data, dict) and wanted.intersection(_emails_in(data)):
-                    found_id = _creator_id(data) or creator_id
-                    return found_id, None
-        return None, _plain("not_found", "Check that email", REPLY_NOT_FOUND, "warning")
+                    found_id, state, error = self._eligible_id(data, fallback_id=creator_id)
+                    if error is not None:
+                        return None, error
+                    if state == "live" and found_id:
+                        return found_id, None
+                    if state == "ended":
+                        saw_ended = True
+        if saw_ended:
+            return None, self._ended()
+        return None, self._not_found()
 
     def _outcome_for_mint(self, result: ApiResult, handle: str) -> SidechatOutcome:
         mapped = self._map_http(result, lookup="mint", handle=handle)
@@ -604,14 +714,14 @@ class SidechatService:
                 result.code,
                 lookup,
             )
-            return _plain("config", "Temporary issue", REPLY_CONFIG, "error")
+            return _plain("config", "Temporary issue", self._reply_config, "error")
         if status == 429 or status >= 500:
             logger.warning("sidechat SideShift retryable failure status=%s lookup=%s", status, lookup)
             return _plain("error", "Let's try that again", REPLY_RETRY, "warning")
         if lookup == "mint" and handle and _looks_like_handle_error(status, result.body):
-            return _handle_missing(handle)
+            return _handle_missing(handle, self._reply_handle_missing)
         if lookup in {"search", "detail"} and status == 404:
-            return _plain("not_found", "Check that email", REPLY_NOT_FOUND, "warning")
+            return self._not_found()
         logger.warning("sidechat SideShift request failed status=%s lookup=%s", status, lookup)
         return _plain("error", "Let's try that again", REPLY_RETRY, "error")
 
@@ -627,6 +737,39 @@ class _Resolved:
     outcome: SidechatOutcome | None = None
 
 
+def sidechat_help_clause(*, report_button: bool, contact_channel_id: str | None) -> str:
+    if report_button:
+        return "tap 🛠️ **Report a problem**"
+    return contact_manager_hint(contact_channel_id)
+
+
+def sidechat_replies(*, report_button: bool = True, contact_channel_id: str | None = None) -> dict[str, str]:
+    help_clause = sidechat_help_clause(
+        report_button=report_button,
+        contact_channel_id=contact_channel_id,
+    )
+    manager_help = help_clause[0].upper() + help_clause[1:]
+    return {
+        "not_found": (
+            "I couldn't find an active creator with that email. "
+            f"Double-check the email you use on SideShift, or {help_clause}."
+        ),
+        "config": (
+            "There's a temporary configuration issue on our side. "
+            f"{manager_help} and the team will take a look."
+        ),
+        "handle_missing": (
+            "@{handle} isn't listed as an active Instagram handle on your SideShift contract yet. "
+            f"If you recently switched or renamed your handle, {help_clause} "
+            "so the team can add it to your contract first."
+        ),
+        "ended": (
+            "That email doesn't have a live SideShift contract right now. "
+            f"If you think this is a mistake, {help_clause}."
+        ),
+    }
+
+
 def build_sidechat_service(settings, allowlist: AllowlistStore) -> SidechatService:
     client = SideShiftClient(
         settings.sideshift_api_key,
@@ -636,9 +779,19 @@ def build_sidechat_service(settings, allowlist: AllowlistStore) -> SidechatServi
         max_actions=SIDECHAT_RATE_LIMIT_MAX,
         window_seconds=SIDECHAT_RATE_LIMIT_WINDOW_SECONDS,
     )
+    replies = sidechat_replies(
+        report_button=bool(getattr(settings, "report_button", True)),
+        contact_channel_id=getattr(settings, "sidechat_contact_channel_id", None),
+    )
+    skip = bool(settings.sidechat_skip_allowlist)
     return SidechatService(
         allowlist,
         client,
         limiter,
-        skip_allowlist=bool(settings.sidechat_skip_allowlist),
+        skip_allowlist=skip,
+        require_live_contract=skip,
+        reply_not_found=replies["not_found"],
+        reply_config=replies["config"],
+        reply_handle_missing=replies["handle_missing"],
+        reply_ended=replies["ended"],
     )
