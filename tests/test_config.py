@@ -218,7 +218,16 @@ def test_sidechat_mode_does_not_need_profitbuddy_or_affiliate_keys():
     assert "sspk_live_test_key_not_real" in settings.secrets
     assert "super-secret-key" not in settings.secrets
 
-    skipped = load_settings(_sidechat_env(SIDECHAT_SKIP_ALLOWLIST="true", CURRENT_CREATORS_PATH=""))
+    skipped = load_settings(
+        _sidechat_env(
+            SIDECHAT_SKIP_ALLOWLIST="true",
+            CURRENT_CREATORS_PATH="",
+            DISCORD_GUILD_ID="1585055835351031840",
+            SIDECHAT_BANNER="assets/rbc_sidechat_banner.jpg",
+            REPORT_BUTTON="false",
+            SIDECHAT_CONTACT_CHANNEL_ID="1585334636119199875",
+        )
+    )
     assert skipped.sidechat_skip_allowlist is True
 
     with pytest.raises(ConfigError) as missing_key:

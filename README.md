@@ -92,7 +92,7 @@ The green button **Get my SideChat link** opens a modal for the SideShift email 
 
 A normal message in that channel does not look anything up. The bot points at the button and deletes its hint after 30 seconds. If it has Manage Messages it also deletes the person's message.
 
-Only an email on the current-creator allowlist gets a link, unless `SIDECHAT_SKIP_ALLOWLIST=true`. The allowlist is the same file the other bots use (`CURRENT_CREATORS_PATH`), read again on every lookup, aliases included. When the file is missing, `CURRENT_CREATORS_JSON` is used. A missing or broken list fails closed. The bot then calls SideShift `GET /creators?search=` and matches the roster creator by email. It never adds a handle to a contract.
+Only an email on the current-creator allowlist gets a link, unless `SIDECHAT_SKIP_ALLOWLIST=true`. The allowlist is the same file the other bots use (`CURRENT_CREATORS_PATH`), read again on every lookup, aliases included. When the file is missing, `CURRENT_CREATORS_JSON` is used. A missing or broken list fails closed. The bot then calls SideShift `GET /creators?search=` and matches the roster creator by email. When the allowlist is skipped, the match also has to be a live creator with an active contract. It never adds a handle to a contract.
 
 The SideChat link is minted with `POST /creators/{id}/connection-links` using `platform=instagram`, `purpose=sidechat`, and `sendDm=false`. The private reply shows the handle, the 30-day expiry, a clickable link, and the copyable URL. Creators should open it while logged into that Instagram account.
 
@@ -111,13 +111,63 @@ Env vars for this service:
 | `SIDESHIFT_API_BASE_URL` | no | Default `https://app.sideshift.app/api/oauth/v1` |
 | `CURRENT_CREATORS_PATH` | yes, unless skip | Same allowlist JSON the other bots read |
 | `CURRENT_CREATORS_JSON` | no | Used when the allowlist file is missing |
-| `SIDECHAT_SKIP_ALLOWLIST` | no | Default `false`. When `true`, SideShift roster membership is the only email check |
-| `DISCORD_GUILD_ID` | no | Set so `/sidechat-link` syncs immediately |
+| `SIDECHAT_SKIP_ALLOWLIST` | no | Default `false`. When `true`, SideShift roster membership is the only email check, and only a live active contract gets a link |
+| `DISCORD_GUILD_ID` | no | Set so `/sidechat-link` syncs immediately. Required for a non-ICA deployment |
+| `SIDECHAT_BOT_NAME` | no | Default `ICA SideChat Link Helper` |
+| `SIDECHAT_AUTHOR` | no | Default `Inner Circle Academy` |
+| `SIDECHAT_FOOTER` | no | Default `ICA SideChat Link Helper • Inner Circle Academy` |
+| `SIDECHAT_COMMUNITY_NAME` | no | Default `Inner Circle Academy` |
+| `SIDECHAT_EMBED_COLOR` | no | Hex color. Default `F2B632` |
+| `SIDECHAT_BANNER` | no | Unset keeps `assets/sidechat_banner.jpg`. Required for a non-ICA deployment |
+| `SIDECHAT_CONTACT_CHANNEL_ID` | no | Channel mentioned when Report a problem is hidden |
+| `REPORT_BUTTON` | no | Default `true`. `false` hides the button |
+| `CLICKUP_REPORTS` | no | Default `true` on ICA. A non-ICA bot defaults to `false` and never uses the ICA ClickUp list |
 | `CLICKUP_API_TOKEN` | recommended | Reports land in ClickUp |
-| `CLICKUP_REPORT_LIST_ID` | no | Defaults to Inner Circle Academy Tech Request |
+| `CLICKUP_REPORT_LIST_ID` | no | Defaults to Inner Circle Academy Tech Request on ICA only |
 | `REPORT_CHANNEL_ID` / `DISCORD_LOG_CHANNEL_ID` | no | Staff channel for reports |
 
 `PROFITBUDDY_API_KEY`, `AFFILIATE_LOOKUP_URL`, `DISCORD_CHANNEL_ID`, and `ANTHROPIC_API_KEY` are not read in this mode.
+
+## RBC SideChat Link Helper
+
+The same `BOT_MODE=sidechat` process can run as a second, isolated bot for Robby Blanchard Creators (RBC). ICA keeps the defaults above when the new variables are unset. RBC uses its own Discord application, token, SideShift API key, guild, and channel. It never reads the ICA allowlist and never falls back to ICA guild, channel, banner, or ClickUp ids.
+
+Create a Discord application named `RBC SideChat Link Helper` and set its avatar from `assets/rbc_sidechat_avatar.png`. The panel uses `assets/rbc_sidechat_banner.jpg`.
+
+RBC has no ICA allowlist. Set `SIDECHAT_SKIP_ALLOWLIST=true`. Eligibility is then decided by the SideShift company behind `SIDESHIFT_API_KEY`:
+
+- `GET /creators?search=` must return an exact email match on that company's roster.
+- The creator is accepted only when `rosterStatus` is `active` and at least one campaign has `contractStatus` `active`. SideShift defines `active` as having at least one active contract.
+- `rosterStatus` `ended` or `invited`, and contract statuses `pending`, `cancelled`, `declined`, or `expired`, are refused with a friendly message. Search can return an ended creator when no open contract matches, so the bot reads those status fields before minting a link.
+- If the search row has no status fields, the bot loads `GET /creators/{id}` and applies the same check. A missing status fails closed.
+
+Report a problem is hidden (`REPORT_BUTTON=false`, `CLICKUP_REPORTS=false`). Copy that used to mention the button instead tells the creator to message their manager in `SIDECHAT_CONTACT_CHANNEL_ID` (`#contact-your-managers`, `1585334636119199875`).
+
+Env vars for the RBC SideChat service:
+
+| Variable | Required | Value / meaning |
+| --- | --- | --- |
+| `BOT_MODE` | yes | `sidechat` |
+| `DISCORD_BOT_TOKEN` | yes | Token from the RBC SideChat Link Helper application. Secret |
+| `DISCORD_GUILD_ID` | yes | `1585055835351031840` |
+| `SIDECHAT_CHANNEL_ID` | yes | RBC channel where the panel is posted |
+| `SIDESHIFT_API_KEY` | yes | RBC Platform API key. Secret. Needs `creators:read` and `creators:write` |
+| `SIDESHIFT_API_BASE_URL` | no | Default `https://app.sideshift.app/api/oauth/v1` |
+| `SIDECHAT_SKIP_ALLOWLIST` | yes | `true` |
+| `SIDECHAT_BOT_NAME` | yes | `RBC SideChat Link Helper` |
+| `SIDECHAT_AUTHOR` | yes | `Commission Hero` |
+| `SIDECHAT_FOOTER` | yes | `RBC SideChat Link Helper • Commission Hero` |
+| `SIDECHAT_COMMUNITY_NAME` | yes | `Commission Hero` |
+| `SIDECHAT_EMBED_COLOR` | yes | `188BF6` |
+| `SIDECHAT_BANNER` | yes | `assets/rbc_sidechat_banner.jpg` |
+| `SIDECHAT_CONTACT_CHANNEL_ID` | yes | `1585334636119199875` |
+| `REPORT_BUTTON` | yes | `false` |
+| `CLICKUP_REPORTS` | yes | `false` |
+| `CURRENT_CREATORS_PATH` | no | Leave unset. The ICA allowlist is not read |
+| `CLICKUP_API_TOKEN` | no | Leave unset |
+| `CLICKUP_REPORT_LIST_ID` | no | Leave unset. A non-ICA bot never defaults to the ICA list |
+
+A non-ICA deployment (`DISCORD_GUILD_ID` set to another server, or `SIDECHAT_SKIP_ALLOWLIST=true`) must set `DISCORD_GUILD_ID`, `SIDECHAT_CHANNEL_ID`, and `SIDECHAT_BANNER`. Missing ids fail at startup.
 
 ## What a plain sentence does
 

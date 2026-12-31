@@ -14,6 +14,7 @@ import discord
 from discord import app_commands
 
 from bot.config import Settings
+from bot.branding import contact_manager_hint
 from bot.presentation import (
     SIDECHAT_AUTHOR,
     SIDECHAT_BOT_NAME,
@@ -23,6 +24,7 @@ from bot.presentation import (
     SIDECHAT_POINTER_DELETE_AFTER,
     SIDECHAT_WRONG_CHANNEL,
     avatar_url_from,
+    sidechat_banner_asset,
     sidechat_banner_file,
     sidechat_embed,
     sidechat_reply_embed,
@@ -50,19 +52,31 @@ def build_sidechat_intents() -> discord.Intents:
 
 
 class SidechatBot(discord.Client):
-    bot_display_name = SIDECHAT_BOT_NAME
-
     def __init__(self, settings: Settings, sidechat, reports: ReportService | None = None):
         super().__init__(intents=build_sidechat_intents())
         self.settings = settings
         self.sidechat = sidechat
         self.reports = reports or ReportService(clickup=None, list_id=None)
         self.report_channel_id = settings.report_channel_id
+        self.bot_display_name = settings.sidechat_bot_name or SIDECHAT_BOT_NAME
+        self.report_button = bool(settings.report_button)
+        contact = settings.sidechat_contact_channel_id
+        self.contact_manager_reply = (
+            f"Please {contact_manager_hint(contact)} so this still reaches the team."
+        )
+        self.report_failed_reply = (
+            "I couldn't send that report right now. " + self.contact_manager_reply
+            if not self.report_button
+            else None
+        )
         self.tree = app_commands.CommandTree(self)
         _register_commands(self)
 
+    def _sidechat_view(self) -> SidechatView:
+        return SidechatView(include_report=self.report_button)
+
     async def setup_hook(self) -> None:
-        self.add_view(SidechatView())
+        self.add_view(self._sidechat_view())
         if self.settings.guild_id:
             guild = discord.Object(id=int(self.settings.guild_id))
             self.tree.copy_global_to(guild=guild)
@@ -87,15 +101,25 @@ class SidechatBot(discord.Client):
         await self._sidechat_pointer(message)
 
     def reply_embed(self, title: str, text: str, tone: str = "info") -> discord.Embed:
-        return self.branded(sidechat_reply_embed(title, text, tone=tone))
+        return self.branded(
+            sidechat_reply_embed(
+                title,
+                text,
+                tone=tone,
+                author=self.settings.sidechat_author,
+                footer=self.settings.sidechat_footer,
+                color=self.settings.sidechat_embed_color,
+            )
+        )
 
     def branded(self, embed: discord.Embed) -> discord.Embed:
         url = None
         if self.user is not None:
             avatar = getattr(self.user, "display_avatar", None)
             url = getattr(avatar, "url", None)
-        embed.set_footer(text=SIDECHAT_FOOTER)
-        embed.set_author(name=SIDECHAT_AUTHOR, icon_url=url) if url else embed.set_author(name=SIDECHAT_AUTHOR)
+        embed.set_footer(text=self.settings.sidechat_footer or SIDECHAT_FOOTER)
+        author = self.settings.sidechat_author or SIDECHAT_AUTHOR
+        embed.set_author(name=author, icon_url=url) if url else embed.set_author(name=author)
         if url:
             embed.set_thumbnail(url=url)
         return embed
@@ -209,9 +233,20 @@ class SidechatBot(discord.Client):
 
     async def _install_sidechat_panel(self, channel) -> None:
         existing = await self._find_sidechat_panel(channel)
-        banner = sidechat_banner_file()
-        embed = sidechat_embed(avatar_url=avatar_url_from(self), with_banner=banner is not None)
-        view = SidechatView()
+        banner_asset = sidechat_banner_asset(self.settings.sidechat_banner)
+        banner = sidechat_banner_file(self.settings.sidechat_banner)
+        embed = sidechat_embed(
+            avatar_url=avatar_url_from(self),
+            with_banner=banner_asset is not None,
+            author=self.settings.sidechat_author,
+            footer=self.settings.sidechat_footer,
+            color=self.settings.sidechat_embed_color,
+            community_name=self.settings.sidechat_community_name,
+            banner=banner_asset,
+            include_report=self.report_button,
+            contact_channel_id=self.settings.sidechat_contact_channel_id,
+        )
+        view = self._sidechat_view()
         if existing is not None:
             edit_args = dict(content=None, embed=embed, view=view)
             if banner is not None:

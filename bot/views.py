@@ -344,23 +344,34 @@ class SidechatLinkView(discord.ui.View):
 class SidechatView(discord.ui.View):
     """Persistent panel buttons. custom_ids stay stable across restarts."""
 
-    def __init__(self):
+    def __init__(self, *, include_report: bool = True):
         super().__init__(timeout=None)
+        self.add_item(_SidechatGetButton())
+        if include_report:
+            self.add_item(_SidechatReportButton())
 
-    @discord.ui.button(
-        label="Get my SideChat link",
-        style=discord.ButtonStyle.success,
-        custom_id=SIDECHAT_BUTTON_ID,
-        emoji="💬",
-    )
-    async def get_link(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+
+class _SidechatGetButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(
+            label="Get my SideChat link",
+            style=discord.ButtonStyle.success,
+            custom_id=SIDECHAT_BUTTON_ID,
+            emoji="💬",
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
         await open_sidechat_modal(interaction)
 
-    @discord.ui.button(
-        label=REPORT_BUTTON_LABEL,
-        style=discord.ButtonStyle.secondary,
-        custom_id=SIDECHAT_REPORT_ID,
-        emoji="🛠️",
-    )
-    async def report(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+
+class _SidechatReportButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(
+            label=REPORT_BUTTON_LABEL,
+            style=discord.ButtonStyle.secondary,
+            custom_id=SIDECHAT_REPORT_ID,
+            emoji="🛠️",
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
         await open_report_modal(interaction, "sidechat")
