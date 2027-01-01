@@ -3,6 +3,7 @@
 BOT_MODE=profitbuddy (the default) is the ProfitBuddy access helper.
 BOT_MODE=affiliate is a separate process: ICA Affiliate Link Helper only.
 BOT_MODE=broadcast is a separate process: ICA Broadcast Bot only.
+BOT_MODE=sidechat is a separate process: ICA SideChat Link Helper only.
 BOT_MODE=base is a separate process: Base Access Helper (see base_bot/).
 """
 
@@ -15,12 +16,14 @@ import sys
 from bot.affiliate import build_affiliate_service
 from bot.affiliate_app import AffiliateBot
 from bot.allowlist import AllowlistStore
+from bot.branding import is_ica_guild
 from bot.assistant import Assistant
 from bot.audit import JsonlAuditLog
 from bot.broadcast_app import BroadcastBot
 from bot.config import (
     BOT_MODE_AFFILIATE,
     BOT_MODE_BROADCAST,
+    BOT_MODE_SIDECHAT,
     ConfigError,
     Settings,
     load_dotenv,
@@ -31,6 +34,8 @@ from bot.handler import Handler
 from bot.profitbuddy import ProfitBuddyClient
 from bot.ratelimit import RateLimiter
 from bot.report import build_report_service
+from bot.sidechat import build_sidechat_service
+from bot.sidechat_app import SidechatBot
 
 
 class _RedactFilter(logging.Filter):
@@ -70,7 +75,10 @@ def build_runtime(settings: Settings):
     """The Discord client for this process. Does not connect."""
     if settings.bot_mode == BOT_MODE_BROADCAST:
         return BroadcastBot(settings)
-    allowlist = AllowlistStore(settings.current_creators_path)
+    allowlist = AllowlistStore(
+        settings.current_creators_path,
+        fallback_json=settings.current_creators_json,
+    )
     if settings.bot_mode == BOT_MODE_AFFILIATE:
         affiliate = build_affiliate_service(settings, allowlist)
         affiliate.warn_if_unconfigured()
@@ -79,6 +87,18 @@ def build_runtime(settings: Settings):
             list_id=settings.clickup_report_list_id,
         )
         return AffiliateBot(settings, affiliate, reports=reports)
+    if settings.bot_mode == BOT_MODE_SIDECHAT:
+        sidechat = build_sidechat_service(settings, allowlist)
+        reports = build_report_service(
+            token=settings.clickup_api_token,
+            list_id=settings.clickup_report_list_id,
+            enabled=settings.clickup_reports_enabled,
+            task_prefix=settings.report_task_prefix,
+            default_list=(
+                not settings.sidechat_skip_allowlist and is_ica_guild(settings.guild_id)
+            ),
+        )
+        return SidechatBot(settings, sidechat, reports=reports)
     client = ProfitBuddyClient(
         api_key=settings.profitbuddy_api_key,
         user_agent=settings.user_agent,

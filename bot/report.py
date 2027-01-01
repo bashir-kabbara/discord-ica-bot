@@ -1,6 +1,6 @@
 """The "Report a problem" button: a creator tells the tech team a bot isn't working.
 
-Shared by the ProfitBuddy, Affiliate and Base bots. A report becomes a task in the
+Shared by the ProfitBuddy, Affiliate, SideChat and Base bots. A report becomes a task in the
 ClickUp "Inner Circle Academy Tech Request" list (when a token is set) and a
 post in a staff Discord channel (when one is set). Creators never see the
 ClickUp link or any API error.
@@ -65,11 +65,12 @@ def clean_email(raw: str) -> str | None:
     return found[0] if found else None
 
 
-def report_task_name(report: TechReport) -> str:
+def report_task_name(report: TechReport, prefix: str = "[Discord report]") -> str:
     first = " ".join((report.message or "").split())
     if len(first) > 70:
         first = first[:67].rstrip() + "..."
-    return f"[Discord report] {report.bot_name}: {first or 'problem reported'}"
+    label = (prefix or "[Discord report]").strip() or "[Discord report]"
+    return f"{label} {report.bot_name}: {first or 'problem reported'}"
 
 
 def report_markdown(report: TechReport) -> str:
@@ -99,10 +100,12 @@ class ReportService:
         list_id: str | None,
         audit=None,
         limiter: RateLimiter | None = None,
+        task_prefix: str = "[Discord report]",
     ):
         self._clickup = clickup
         self._list_id = (list_id or "").strip() or None
         self._audit = audit
+        self._task_prefix = (task_prefix or "").strip() or "[Discord report]"
         self._limiter = limiter or RateLimiter(
             max_actions=REPORT_RATE_MAX, window_seconds=REPORT_RATE_WINDOW_SECONDS
         )
@@ -120,7 +123,7 @@ class ReportService:
         try:
             created = self._clickup.create_task(
                 self._list_id,
-                name=report_task_name(report),
+                name=report_task_name(report, self._task_prefix),
                 markdown=report_markdown(report),
             )
         except Exception:
@@ -216,7 +219,8 @@ async def submit_report(client, report: TechReport) -> tuple[str, str]:
     service.audit(report, "filed" if (filed or posted) else "failed", created.status if created else None)
     if filed or posted:
         return REPLY_REPORT_SENT, "success"
-    return REPLY_REPORT_FAILED, "error"
+    failed = getattr(client, "report_failed_reply", None) or REPLY_REPORT_FAILED
+    return failed, "error"
 
 
 class ReportModal(discord.ui.Modal):
@@ -251,7 +255,8 @@ class ReportModal(discord.ui.Modal):
             text, tone = await submit_report(client, report)
         except Exception:
             logger.exception("report submit failed")
-            text, tone = REPLY_REPORT_FAILED, "error"
+            failed = getattr(client, "report_failed_reply", None) or REPLY_REPORT_FAILED
+            text, tone = failed, "error"
         title = {"success": "Report sent 🛠️", "warning": "Heads up", "error": "Couldn't send that"}.get(
             tone, "Report"
         )
@@ -259,7 +264,8 @@ class ReportModal(discord.ui.Modal):
 
     async def on_error(self, interaction: discord.Interaction, error: Exception) -> None:
         logger.error("report modal failed")
-        embed = interaction.client.reply_embed("Couldn't send that", REPLY_REPORT_FAILED, "error")
+        failed = getattr(interaction.client, "report_failed_reply", None) or REPLY_REPORT_FAILED
+        embed = interaction.client.reply_embed("Couldn't send that", failed, "error")
         try:
             if interaction.response.is_done():
                 await interaction.followup.send(embed=embed, ephemeral=True)
@@ -272,9 +278,32 @@ class ReportModal(discord.ui.Modal):
 async def open_report_modal(interaction: discord.Interaction, custom_prefix: str) -> None:
     """Report works from anywhere the bot's buttons appear, including ephemeral replies."""
     client = interaction.client
+    if getattr(client, "report_button", True) is False:
+        hint = getattr(client, "contact_manager_reply", None) or (
+            "Please message your manager so this still reaches the team."
+        )
+        embed = client.reply_embed("Message your manager", hint, "warning")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+        return
     await interaction.response.send_modal(ReportModal(client.bot_display_name, custom_prefix))
 
 
-def build_report_service(*, token: str | None, list_id: str | None, audit=None) -> ReportService:
+def build_report_service(
+    *,
+    token: str | None,
+    list_id: str | None,
+    audit=None,
+    enabled: bool = True,
+    task_prefix: str = "[Discord report]",
+    default_list: bool = True,
+) -> ReportService:
+    if not enabled:
+        return ReportService(clickup=None, list_id=None, audit=audit)
     clickup = ClickUpClient(token) if (token or "").strip() else None
-    return ReportService(clickup=clickup, list_id=list_id or DEFAULT_REPORT_LIST_ID, audit=audit)
+    resolved = list_id or (DEFAULT_REPORT_LIST_ID if default_list else None)
+    return ReportService(
+        clickup=clickup,
+        list_id=resolved,
+        audit=audit,
+        task_prefix=task_prefix,
+    )

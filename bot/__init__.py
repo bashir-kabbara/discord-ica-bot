@@ -8,6 +8,9 @@ hands each current creator their own affiliate link.
 
 BOT_MODE=broadcast is a separate bot, ICA Broadcast Bot. It previews a
 #content-breakdowns post for the poster, then DMs it after they press Send.
+
+BOT_MODE=sidechat is a separate bot, ICA SideChat Link Helper. It hands
+each current creator a private SideChat Instagram connection link.
 """
 
 __version__ = "1.0.0"
